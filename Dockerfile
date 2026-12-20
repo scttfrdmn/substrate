@@ -23,9 +23,11 @@ RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} \
 # (#1301). Neither CVE is reachable through substrate itself: the binary is CGO_ENABLED=0 and
 # serves TLS from Go's crypto/tls, and libssl3/libcrypto3 are in the base as apk's own
 # dependency. The scan still has to be green, because a red one nobody can act on is a red one
-# everybody learns to ignore.
+# everybody learns to ignore. The `apk upgrade` pulls fixes published on the pinned branch
+# before Docker Hub rebuilds the base image tag.
 FROM alpine:3.23
-RUN apk --no-cache add ca-certificates tzdata && \
+RUN apk --no-cache upgrade && \
+    apk --no-cache add ca-certificates tzdata && \
     addgroup -S substrate && adduser -S substrate -G substrate && \
     mkdir -p /var/lib/substrate && chown substrate:substrate /var/lib/substrate
 COPY --from=builder /substrate /usr/local/bin/substrate
