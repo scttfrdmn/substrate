@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"strconv"
+	"strings"
 )
 
 // Route tables and their associations (#1736).
@@ -333,7 +334,7 @@ func ec2RouteTableMatchesFilter(rtb EC2RouteTable, name string, values []string)
 	}
 	if field, ok := ec2RouteTableAssociationFilters[name]; ok {
 		for _, a := range rtb.Associations {
-			if ec2FilterAccepts(values, field(rtb, a)) {
+			if v := field(rtb, a); v != "" && ec2FilterAccepts(values, v) {
 				return true
 			}
 		}
@@ -363,9 +364,11 @@ func ec2RouteTableMatchesFilter(rtb EC2RouteTable, name string, values []string)
 // selects on.
 //
 // association.subnet-id and association.gateway-id never match the main association, which
-// carries neither, and their values are filter values rather than an identifier list, so they
-// honor EC2's wildcards through [ec2FilterAccepts] (#697): association.subnet-id=subnet-* narrows
-// the answer to the tables associated with any subnet at all.
+// carries neither, nor an association with the other kind of target: an association whose member
+// is empty is skipped before the values are compared, so `*`, which matches the empty string, does
+// not reach it. Their values are filter values rather than an identifier list, so they honor
+// EC2's wildcards through [ec2FilterAccepts] (#697): association.subnet-id=* and
+// association.subnet-id=subnet-* both narrow the answer to the tables associated with any subnet.
 var ec2RouteTableAssociationFilters = map[string]func(EC2RouteTable, EC2RTAssociation) string{
 	"association.gateway-id":                 func(_ EC2RouteTable, a EC2RTAssociation) string { return a.GatewayID },
 	"association.main":                       func(_ EC2RouteTable, a EC2RTAssociation) string { return strconv.FormatBool(a.Main) },
@@ -403,8 +406,10 @@ var ec2RouteFilters = map[string]func(EC2Route) string{
 // MissingParameter and InvalidParameterCombination, with substrate's own messages.
 //
 // A subnet that does not exist is InvalidSubnetID.NotFound and an internet gateway that does not
-// exist InvalidGatewayID.NotFound ([ec2RouteGatewayIDKind]); a virtual private gateway is stored
-// unresolved, as a route to one is. A subnet in another VPC is InvalidParameterValue. A subnet or
+// exist InvalidGatewayID.NotFound ([ec2RouteGatewayIDKind]), malformed or not, since the
+// client-error table publishes no Malformed code for a gateway. A virtual private gateway is stored
+// unresolved, as a route to one is. A GatewayId that names neither kind of gateway is
+// InvalidGatewayID.NotFound too: the parameter takes only those two. A subnet in another VPC is InvalidParameterValue. A subnet or
 // gateway that already has an explicit association with any route table is
 // Resource.AlreadyAssociated: a subnet "can be associated with only one route table at a time"
 // (VPC User Guide, "Subnet route tables"), and AssociateRouteTable does not move an association —
@@ -498,15 +503,23 @@ func (p *EC2Plugin) checkRouteTableAssociationTarget(ctx context.Context, reqCtx
 		}
 		return nil
 	}
-	if gatewayID != "" && ec2RouteGatewayIDKind.wellFormed(gatewayID) {
+	switch {
+	case gatewayID == "" || strings.HasPrefix(gatewayID, ec2VirtualPrivateGatewayPrefix):
+		return nil
+	case strings.HasPrefix(gatewayID, ec2RouteGatewayIDKind.Prefix):
 		data, err := p.state.Get(ctx, ec2Namespace, "igw:"+scope+gatewayID)
 		if err != nil {
 			return fmt.Errorf("ec2 associateRouteTable get gateway: %w", err)
 		}
 		return ec2RequireResource(ec2RouteGatewayIDKind, gatewayID, data != nil)
+	default:
+		return ec2RouteGatewayIDKind.notFoundError(gatewayID)
 	}
-	return nil
 }
+
+// ec2VirtualPrivateGatewayPrefix is a virtual private gateway's ID prefix. Substrate stores no
+// virtual private gateways, so a GatewayId carrying it is stored unresolved.
+const ec2VirtualPrivateGatewayPrefix = "vgw-"
 
 // routeTableAssociationConflict reports whether any route table in the scope already holds an
 // explicit association with subnetID or gatewayID, whichever is set.
@@ -576,7 +589,9 @@ func (p *EC2Plugin) deleteSubnetRouteTableAssociations(ctx context.Context, reqC
 // disassociateRouteTable removes a subnet or gateway association.
 //
 // AssociationId is "Required: Yes" on API_DisassociateRouteTable, and one naming no association
-// is InvalidAssociationID.NotFound ([ec2RouteTableAssociationIDKind]).
+// is InvalidAssociationID.NotFound ([ec2RouteTableAssociationIDKind]). The main association is
+// InvalidParameterValue: a VPC always has a main route table, and ReplaceRouteTableAssociation is
+// the operation that moves it to another table.
 func (p *EC2Plugin) disassociateRouteTable(reqCtx *RequestContext, req *AWSRequest) (*AWSResponse, error) {
 	assocID := req.Params["AssociationId"]
 	if assocID == "" {
@@ -588,11 +603,12 @@ func (p *EC2Plugin) disassociateRouteTable(reqCtx *RequestContext, req *AWSReque
 	var (
 		holderKey string
 		holder    EC2RouteTable
+		main      bool
 	)
 	err := ec2ScanRecords(ctx, p.state, "rtb:"+reqCtx.AccountID+"/"+reqCtx.Region+"/", func(k string, rtb EC2RouteTable) {
 		for _, a := range rtb.Associations {
 			if a.AssociationID == assocID {
-				holderKey, holder = k, rtb
+				holderKey, holder, main = k, rtb, a.Main
 			}
 		}
 	})
@@ -601,6 +617,15 @@ func (p *EC2Plugin) disassociateRouteTable(reqCtx *RequestContext, req *AWSReque
 	}
 	if holderKey == "" {
 		return nil, ec2RouteTableAssociationIDKind.notFoundError(assocID)
+	}
+	if main {
+		// EC2's observed wording (aws/aws-cli#1549, hashicorp/terraform#5423); no AWS page
+		// publishes one. ReplaceRouteTableAssociation is what moves the main association.
+		return nil, &AWSError{
+			Code:       "InvalidParameterValue",
+			Message:    "cannot disassociate the main route table association " + assocID,
+			HTTPStatus: http.StatusBadRequest,
+		}
 	}
 	remaining := make([]EC2RTAssociation, 0, len(holder.Associations))
 	for _, a := range holder.Associations {

@@ -17,7 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Compatibility
 
-- EC2: `CreateRouteTable` requires an existing `VpcId`; `AssociateRouteTable` refuses an associated subnet or gateway; `DisassociateRouteTable` refuses an unknown ID; `DeleteRouteTable` refuses an associated table (#1736).
+- EC2: `CreateRouteTable` requires an existing `VpcId`; `AssociateRouteTable` refuses an unknown or already-associated subnet or gateway; `DisassociateRouteTable` refuses an unknown or main association; `DeleteRouteTable` refuses an associated table (#1736).
 
 ## [v0.135.0] - 2026-12-20
 

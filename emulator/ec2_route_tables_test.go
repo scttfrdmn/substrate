@@ -217,6 +217,8 @@ func TestEC2_DescribeRouteTables_EveryFilterIsEvaluated(t *testing.T) {
 		{"association.route-table-id skips an unassociated table", inVPC("association.route-table-id", public, empty), []string{public}},
 		{"association.subnet-id", inVPC("association.subnet-id", subnet), []string{public}},
 		{"association.gateway-id", inVPC("association.gateway-id", igw), []string{edge}},
+		{"association.subnet-id=* skips the main and gateway associations", inVPC("association.subnet-id", "*"), []string{public}},
+		{"association.gateway-id=* skips the main and subnet associations", inVPC("association.gateway-id", "*"), []string{edge}},
 		{"owner-id", inVPC("owner-id", "123456789012"), sorted(main, public, edge, empty)},
 		{"owner-id of another account", inVPC("owner-id", "999999999999"), nil},
 		{"route-table-id", inVPC("route-table-id", empty), []string{empty}},
@@ -332,6 +334,10 @@ func TestEC2_AssociateRouteTable_Refusals(t *testing.T) {
 		{"a subnet that does not exist", assoc(second, "SubnetId", "subnet-0000000000000dead"), "InvalidSubnetID.NotFound"},
 		{"a subnet in another VPC", assoc(second, "SubnetId", foreign), "InvalidParameterValue"},
 		{"an internet gateway that does not exist", assoc(second, "GatewayId", "igw-0000000000000dead"), "InvalidGatewayID.NotFound"},
+		{"a malformed internet gateway ID", assoc(second, "GatewayId", "igw-bogus"), "InvalidGatewayID.NotFound"},
+		{"an upper-case internet gateway ID", assoc(second, "GatewayId", "igw-XYZ"), "InvalidGatewayID.NotFound"},
+		{"a NAT gateway is not an association target", assoc(second, "GatewayId", "nat-0abc"), "InvalidGatewayID.NotFound"},
+		{"a GatewayId naming no gateway kind", assoc(second, "GatewayId", "foo"), "InvalidGatewayID.NotFound"},
 		{"a subnet already associated elsewhere", assoc(second, "SubnetId", subnet), "Resource.AlreadyAssociated"},
 		{"a subnet already associated here", assoc(rtb, "SubnetId", subnet), "Resource.AlreadyAssociated"},
 		{"a gateway already associated", assoc(second, "GatewayId", igw), "Resource.AlreadyAssociated"},
@@ -342,6 +348,8 @@ func TestEC2_AssociateRouteTable_Refusals(t *testing.T) {
 	}
 	ec2RequireRefusalMessage(t, ts, assoc(second, "SubnetId", subnet), "Resource.AlreadyAssociated",
 		"the specified association for route table "+second+" conflicts with an existing association")
+	ec2RequireRefusalMessage(t, ts, assoc(second, "GatewayId", "foo"), "InvalidGatewayID.NotFound",
+		"The gateway ID 'foo' does not exist")
 	assert.Empty(t, ec2DescribeRouteTable(t, ts, second).Associations, "no refusal wrote an association")
 
 	// A virtual private gateway is stored unresolved, as a route to one is.
@@ -368,6 +376,70 @@ func TestEC2_DisassociateRouteTable_RefusesAnUnknownAssociation(t *testing.T) {
 		"InvalidAssociationID.NotFound")
 	// The subnet is free again.
 	ec2AssociateRouteTable(t, ts, rtb, map[string]string{"SubnetId": subnet})
+}
+
+// TestEC2_DisassociateRouteTable_RefusesTheMainAssociation pins InvalidParameterValue for the
+// main association, which stays where it was: only ReplaceRouteTableAssociation moves it.
+func TestEC2_DisassociateRouteTable_RefusesTheMainAssociation(t *testing.T) {
+	t.Parallel()
+	ts := newEC2TestServer(t)
+	vpcID := ec2CreateVPC(t, ts, "10.79.0.0/16")
+	main := ec2MainRouteTableOf(t, ts, vpcID)
+	mainAssoc := ec2DescribeRouteTable(t, ts, main).Associations[0].ID
+
+	ec2RequireRefusalMessage(t, ts, map[string]string{"Action": "DisassociateRouteTable", "AssociationId": mainAssoc},
+		"InvalidParameterValue", "cannot disassociate the main route table association "+mainAssoc)
+	got := ec2DescribeRouteTable(t, ts, main)
+	require.Len(t, got.Associations, 1)
+	assert.True(t, got.Associations[0].Main, "the refusal left the main association in place")
+
+	// ReplaceRouteTableAssociation moves it, and the former main table is then free to delete.
+	other := ec2CreateRouteTableID(t, ts, vpcID)
+	ec2OK(t, ts, map[string]string{"Action": "ReplaceRouteTableAssociation", "AssociationId": mainAssoc, "RouteTableId": other})
+	assert.Equal(t, other, ec2MainRouteTableOf(t, ts, vpcID))
+	ec2OK(t, ts, map[string]string{"Action": "DeleteRouteTable", "RouteTableId": main})
+}
+
+// TestCFN_SweepToleratesARemovedRouteTableAssociation pins that a stack whose
+// SubnetRouteTableAssociation was removed out of band still deletes: the disassociate answers
+// InvalidAssociationID.NotFound, which the sweep reads as already gone.
+func TestCFN_SweepToleratesARemovedRouteTableAssociation(t *testing.T) {
+	d, _, _, _ := newSweepDeployer(t)
+	ctx := context.Background()
+	const template = `{
+  "Resources": {
+    "Net": {"Type": "AWS::EC2::VPC", "Properties": {"CidrBlock": "10.42.0.0/16"}},
+    "Sn": {"Type": "AWS::EC2::Subnet", "Properties": {"VpcId": {"Ref": "Net"}, "CidrBlock": "10.42.1.0/24"}},
+    "Rt": {"Type": "AWS::EC2::RouteTable", "Properties": {"VpcId": {"Ref": "Net"}}},
+    "Assoc": {"Type": "AWS::EC2::SubnetRouteTableAssociation", "Properties": {
+      "SubnetId": {"Ref": "Sn"}, "RouteTableId": {"Ref": "Rt"}}}
+  }
+}`
+	result, err := d.Deploy(ctx, template, "rtassoc", nil)
+	require.NoError(t, err)
+	assocID := ""
+	for _, r := range result.Resources {
+		if r.LogicalID == "Assoc" {
+			assocID = r.PhysicalID
+		}
+	}
+	require.NotEmpty(t, assocID)
+
+	disassociate := &emulator.AWSRequest{
+		Service: "ec2", Operation: "DisassociateRouteTable", Headers: map[string]string{},
+		Params: map[string]string{"Action": "DisassociateRouteTable", "AssociationId": assocID},
+	}
+	resp, err := d.DispatchForTest(ctx, disassociate, "rtassoc")
+	require.NoError(t, err)
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	_, err = d.DispatchForTest(ctx, disassociate, "rtassoc")
+	require.Error(t, err, "a second disassociate of the same association is refused")
+	require.Contains(t, err.Error(), "InvalidAssociationID.NotFound")
+
+	assert.NoError(t, d.DeleteStack(ctx, "rtassoc"), "an already-removed association is not a failed delete")
+	stacks, err := d.ListStacks(ctx)
+	require.NoError(t, err)
+	assert.Empty(t, stacks)
 }
 
 // TestEC2_DeleteRouteTable_RefusesAnAssociatedTable pins DependencyViolation for a table with an
