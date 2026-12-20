@@ -191,7 +191,7 @@ func TestEC2_FilterWildcards_EveryOperation(t *testing.T) {
 		}, nil)
 
 		// association.subnet-id is a filter value, so it globs — where the same string in
-		// SubnetId.N would be a malformed ID (see routeTableHasSubnet).
+		// SubnetId.N would be a malformed ID (see ec2RouteTableAssociationFilters).
 		assert.Equal(t, []string{rtbID},
 			ec2RouteTableIDsFor(t, ts, ec2Filter("association.subnet-id", f.alpha+"*")))
 

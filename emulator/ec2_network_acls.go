@@ -530,8 +530,9 @@ func (p *EC2Plugin) syntheticNetworkACLs(reqCtx *RequestContext, ids []string) (
 // ec2TagWriteTakesSGMu reports whether id names a record that operations other than tagging
 // rewrite or delete under [EC2Plugin.sgMu]: a VPC (AssociateDhcpOptions, ModifyVpcAttribute,
 // DeleteVpc), a subnet (DeleteSubnet), a security group (its rule changes and delete), a network
-// ACL (its entries and delete), a DHCP option set and a flow log (their deletes), and a security
-// group rule, whose tags live in its group's record (#1490). A tag write
+// ACL (its entries and delete), a route table (its routes, associations and delete, #1736), a
+// DHCP option set and a flow log (their deletes), and a security group rule, whose tags live in
+// its group's record (#1490). A tag write
 // naming one takes sgMu as well, so neither write can overwrite the other's change with a stale
 // copy, and a tag write cannot write back a record a delete has just removed.
 func ec2TagWriteTakesSGMu(id string) bool {
@@ -540,23 +541,28 @@ func ec2TagWriteTakesSGMu(id string) bool {
 		return false
 	}
 	switch prefix {
-	case "vpc", "subnet", "sg", "sgr", "acl", "dopt", "fl":
+	case "vpc", "subnet", "sg", "sgr", "acl", "rtb", "dopt", "fl":
 		return true
 	default:
 		return false
 	}
 }
 
-// lockTagWrite takes the locks a tag write naming ids needs — [EC2Plugin.sgMu] when any ID is
-// one [ec2TagWriteTakesSGMu] names, [EC2Plugin.addrMu] when any is a network interface (#1522),
-// whose record every attachment and address change rewrites under it, then [EC2Plugin.tagMu] —
-// and returns the function that releases them. They are taken in that order, the one every holder
-// of more than one follows.
+// lockTagWrite takes the locks a tag write naming ids needs — [EC2Plugin.igwMu] when any ID is an
+// internet gateway, whose record its attach, detach and delete rewrite under it (#1736),
+// [EC2Plugin.sgMu] when any is one [ec2TagWriteTakesSGMu] names, [EC2Plugin.addrMu] when any is a
+// network interface (#1522), whose record every attachment and address change rewrites under it,
+// then [EC2Plugin.tagMu] — and returns the function that releases them. They are taken in that
+// order, the one every holder of more than one follows.
 func (p *EC2Plugin) lockTagWrite(ids []string) func() {
-	needSG, needAddr := false, false
+	needIGW, needSG, needAddr := false, false, false
 	for _, id := range ids {
+		needIGW = needIGW || strings.HasPrefix(id, "igw-")
 		needSG = needSG || ec2TagWriteTakesSGMu(id)
 		needAddr = needAddr || strings.HasPrefix(id, "eni-")
+	}
+	if needIGW {
+		p.igwMu.Lock()
 	}
 	if needSG {
 		p.sgMu.Lock()
@@ -572,6 +578,9 @@ func (p *EC2Plugin) lockTagWrite(ids []string) func() {
 		}
 		if needSG {
 			p.sgMu.Unlock()
+		}
+		if needIGW {
+			p.igwMu.Unlock()
 		}
 	}
 }

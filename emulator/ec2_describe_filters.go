@@ -160,6 +160,38 @@ func ec2InternetGatewayMatchesFilter(igw EC2InternetGateway, name string, values
 	}
 }
 
+// ec2NatGatewayMatchesFilters reports whether a NAT gateway satisfies every supplied
+// DescribeNatGateways filter other than state, which the caller evaluates against the observed
+// state rather than the record's.
+//
+// All six documented names are evaluated (#1736): tag:<key> and tag-key answered every gateway
+// while the response rendered no tagSet to read them from.
+func ec2NatGatewayMatchesFilters(gw EC2NATGateway, filters map[string][]string) bool {
+	for name, values := range filters {
+		if matched, isTag := ec2TagFilterMatch(gw.Tags, name, values); isTag {
+			if !matched {
+				return false
+			}
+			continue
+		}
+		var got string
+		switch name {
+		case "nat-gateway-id":
+			got = gw.NatGatewayID
+		case "subnet-id":
+			got = gw.SubnetID
+		case "vpc-id":
+			got = gw.VPCID
+		default:
+			continue
+		}
+		if !ec2FilterAccepts(values, got) {
+			return false
+		}
+	}
+	return true
+}
+
 // ec2KeyPairMatchesFilters reports whether a key pair satisfies every supplied
 // DescribeKeyPairs filter.
 func ec2KeyPairMatchesFilters(kp EC2KeyPair, filters map[string][]string) bool {

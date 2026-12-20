@@ -537,6 +537,11 @@ type EC2Route struct {
 
 	// OdbNetworkARN is the target ODB network.
 	OdbNetworkARN string `json:"odb_network_arn,omitempty"`
+
+	// Origin is how the route was created — CreateRouteTable for a table's local route,
+	// CreateRoute for every other — fixed when the route is written (#1736).
+	// A route written before #1736 carries none; see [ec2RouteOrigin].
+	Origin string `json:"origin,omitempty"`
 }
 
 // EC2RTAssociation represents an association between a route table and a subnet
@@ -549,8 +554,16 @@ type EC2RTAssociation struct {
 	// gateway associations).
 	SubnetID string `json:"subnet_id"`
 
+	// GatewayID is the internet gateway or virtual private gateway of an edge association,
+	// empty for a subnet association and for the main one (#1736).
+	GatewayID string `json:"gateway_id,omitempty"`
+
 	// Main indicates whether this is the main (default) route table association.
 	Main bool `json:"main"`
+
+	// State is the association's RouteTableAssociationState code. A record written before #1736
+	// carries none, and reads as associated.
+	State string `json:"state,omitempty"`
 }
 
 // EC2RouteTable represents a VPC route table.

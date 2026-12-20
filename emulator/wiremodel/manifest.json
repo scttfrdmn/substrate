@@ -107,7 +107,7 @@
     },
     "ec2": {
       "apiVersion": "2016-11-15",
-      "operations": 125
+      "operations": 126
     },
     "ecr": {
       "apiVersion": "2015-09-21",

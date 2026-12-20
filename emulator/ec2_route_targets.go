@@ -158,7 +158,7 @@ func ec2ParseRouteTarget(params map[string]string, localTarget bool) (EC2Route, 
 		}
 	}
 	if localTarget && strings.EqualFold(params["LocalTarget"], "true") {
-		route.GatewayID = "local"
+		route.GatewayID = ec2RouteLocalGateway
 		named = append(named, "LocalTarget")
 	}
 	switch {
@@ -254,6 +254,34 @@ const (
 	ec2RouteBlackhole = "blackhole"
 )
 
+// ec2RouteLocalGateway is the gatewayId of a route table's local route, the one that "enables
+// traffic to flow within the VPC" (API_CreateRouteTable).
+const ec2RouteLocalGateway = "local"
+
+// The two API_Route origins substrate reports, glossed by DescribeRouteTables' route.origin
+// filter: CreateRouteTable "indicates that the route was automatically created when the route
+// table was created", and CreateRoute "that the route was manually added to the route table".
+// The default VPC's route to its internet gateway is CreateRoute, as AWS reports it. Substrate
+// models no route propagation, so the third, EnableVgwRoutePropagation, is never reported.
+const (
+	ec2RouteOriginCreateRouteTable = "CreateRouteTable"
+	ec2RouteOriginCreateRoute      = "CreateRoute"
+)
+
+// ec2RouteOrigin returns a route's origin: the one stored with it, or, for a route written before
+// #1736, CreateRouteTable for a local route and CreateRoute for every other. ReplaceRoute keeps a
+// route's origin, as it keeps the route.
+func ec2RouteOrigin(r EC2Route) string {
+	switch {
+	case r.Origin != "":
+		return r.Origin
+	case r.GatewayID == ec2RouteLocalGateway:
+		return ec2RouteOriginCreateRouteTable
+	default:
+		return ec2RouteOriginCreateRoute
+	}
+}
+
 // ec2RouteNotFoundError is InvalidRoute.NotFound, with the first sentence of the client-error
 // table's gloss as its message.
 func ec2RouteNotFoundError() *AWSError {
@@ -276,11 +304,10 @@ func ec2RouteAlreadyExistsError() *AWSError {
 
 // ec2RouteItem is one routeSet>item, AWS's Route.
 //
-// Each target renders under its own published element, and only when set. gatewayId follows
-// destinationCidrBlock directly, where it has always rendered, so a route to an internet
-// gateway is byte-identical to before #1187. Through v0.127.0 gatewayId was rendered on every
-// route, empty included; it is now omitted when the route names another target. instanceOwnerId
-// is the route table's account: substrate's instances are all the caller's own.
+// Each target renders under its own published element, and only when set; gatewayId follows
+// destinationCidrBlock directly. instanceOwnerId is the route table's account: substrate's
+// instances are all the caller's own. origin closes the item, as DescribeRouteTables' sample
+// renders it ([ec2RouteOrigin]).
 type ec2RouteItem struct {
 	DestCIDR                    string `xml:"destinationCidrBlock,omitempty"`
 	GatewayID                   string `xml:"gatewayId,omitempty"`
@@ -298,6 +325,7 @@ type ec2RouteItem struct {
 	TransitGatewayID            string `xml:"transitGatewayId,omitempty"`
 	VpcPeeringConnectionID      string `xml:"vpcPeeringConnectionId,omitempty"`
 	State                       string `xml:"state"`
+	Origin                      string `xml:"origin"`
 }
 
 // ec2RouteXML renders one stored route. A route written before #1187 carries only GatewayID,
@@ -319,6 +347,7 @@ func ec2RouteXML(r EC2Route, ownerID string) ec2RouteItem {
 		TransitGatewayID:            r.TransitGatewayID,
 		VpcPeeringConnectionID:      r.VpcPeeringConnectionID,
 		State:                       r.State,
+		Origin:                      ec2RouteOrigin(r),
 	}
 	if r.InstanceID != "" {
 		item.InstanceOwnerID = ownerID

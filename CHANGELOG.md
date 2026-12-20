@@ -7,9 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- EC2: route tables evaluate every filter and render `ownerId`, `tagSet`, `origin` and `associationState`; IGWs record tags; `terraform-aws-modules/vpc` converges (#1736).
+
 ### Security
 
 - Docs: an npm `overrides` entry builds the site with vite 6.4.6, clearing the six dev-server advisories VitePress 1.x's vite 5 range left open (#1762).
+
+### Compatibility
+
+- EC2: `CreateRouteTable` requires an existing `VpcId`; `AssociateRouteTable` refuses an associated subnet or gateway; `DisassociateRouteTable` refuses an unknown ID; `DeleteRouteTable` refuses an associated table (#1736).
 
 ## [v0.135.0] - 2026-12-20
 
