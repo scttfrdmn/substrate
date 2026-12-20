@@ -223,6 +223,12 @@ func responseHeader(resp *AWSResponse, canonical string) string {
 // journey must issue its requests one at a time: concurrent requests draw their
 // request IDs in scheduler order, which deterministic-run mode does not promise to
 // reproduce.
+//
+// The journey must also send the same requests on each run. An SDK fills an unset
+// idempotency token, such as EC2 RunInstances' ClientToken, with a random UUID, and a
+// service that records and echoes the token then answers each run differently; give
+// the client a deterministic token provider (aws-sdk-go-v2's
+// ec2.Options.IdempotencyTokenProvider) or set the token on each request.
 func RunTwice(t *testing.T, epoch time.Time, journey func(t *testing.T, ts *TestServer), opts ...TestServerOption) {
 	t.Helper()
 	serverOpts := append([]TestServerOption{WithDeterministicRun(epoch), WithRecordedStateHashes()}, opts...)

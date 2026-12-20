@@ -311,12 +311,15 @@ func ec2ValidationWarningFor(problems []*AWSError) *ec2ValidationWarningXML {
 type ec2LTVersionDataXML struct {
 	BlockDeviceMappings   *ec2ItemSet[ec2LTVersionBDMXML]     `xml:"blockDeviceMappingSet,omitempty"`
 	CreditSpecification   *ec2LTCreditSpecificationXML        `xml:"creditSpecification,omitempty"`
+	DisableAPIStop        *bool                               `xml:"disableApiStop,omitempty"`
 	DisableAPITermination *bool                               `xml:"disableApiTermination,omitempty"`
+	EbsOptimized          *bool                               `xml:"ebsOptimized,omitempty"`
 	IamInstanceProfile    *ec2LTVersionProfileXML             `xml:"iamInstanceProfile,omitempty"`
 	ImageID               string                              `xml:"imageId,omitempty"`
 	InstanceType          string                              `xml:"instanceType,omitempty"`
 	KeyName               string                              `xml:"keyName,omitempty"`
 	MetadataOptions       *ec2LTMetadataOptionsXML            `xml:"metadataOptions,omitempty"`
+	ShutdownBehavior      string                              `xml:"instanceInitiatedShutdownBehavior,omitempty"`
 	UserData              string                              `xml:"userData,omitempty"`
 	SecurityGroupIDs      *ec2ItemSet[string]                 `xml:"securityGroupIdSet,omitempty"`
 	NetworkInterfaces     *ec2ItemSet[ec2LTVersionNetIfcXML]  `xml:"networkInterfaceSet,omitempty"`
@@ -412,6 +415,16 @@ type ec2LTCreditSpecificationXML struct {
 	CPUCredits string `xml:"cpuCredits"`
 }
 
+// ec2LTBool renders a stored raw "true"/"false" template member, nil when the template states
+// none, so the member is omitted rather than reported false.
+func ec2LTBool(raw string) *bool {
+	if raw == "" {
+		return nil
+	}
+	v := raw == "true"
+	return &v
+}
+
 // ec2LTVersionData renders stored template data for the wire.
 func ec2LTVersionData(d EC2LaunchTemplateData) ec2LTVersionDataXML {
 	out := ec2LTVersionDataXML{
@@ -422,10 +435,10 @@ func ec2LTVersionData(d EC2LaunchTemplateData) ec2LTVersionDataXML {
 		SecurityGroupIDs: ec2Items(d.SecurityGroupIDs),
 		MetadataOptions:  ec2LTMetadataOptions(d.MetadataOptions),
 	}
-	if d.DisableAPITermination != "" {
-		v := d.DisableAPITermination == "true"
-		out.DisableAPITermination = &v
-	}
+	out.DisableAPITermination = ec2LTBool(d.DisableAPITermination)
+	out.DisableAPIStop = ec2LTBool(d.DisableAPIStop)
+	out.EbsOptimized = ec2LTBool(d.EbsOptimized)
+	out.ShutdownBehavior = d.InstanceInitiatedShutdownBehavior
 	if d.CPUCredits != "" {
 		out.CreditSpecification = &ec2LTCreditSpecificationXML{CPUCredits: d.CPUCredits}
 	}
@@ -710,6 +723,15 @@ func ec2OverlayTemplateData(src, overlay EC2LaunchTemplateData) EC2LaunchTemplat
 	}
 	if overlay.DisableAPITermination != "" {
 		out.DisableAPITermination = overlay.DisableAPITermination
+	}
+	if overlay.DisableAPIStop != "" {
+		out.DisableAPIStop = overlay.DisableAPIStop
+	}
+	if overlay.EbsOptimized != "" {
+		out.EbsOptimized = overlay.EbsOptimized
+	}
+	if overlay.InstanceInitiatedShutdownBehavior != "" {
+		out.InstanceInitiatedShutdownBehavior = overlay.InstanceInitiatedShutdownBehavior
 	}
 	if overlay.CPUCredits != "" {
 		out.CPUCredits = overlay.CPUCredits

@@ -33,7 +33,7 @@ func journeyEC2SnapshotRestore(t *testing.T, ts *emulator.TestServer) {
 	if err != nil {
 		t.Fatalf("config: %v", err)
 	}
-	client := ec2.NewFromConfig(cfg, func(o *ec2.Options) { o.RetryMaxAttempts = 1 })
+	client := journeyEC2Client(cfg)
 	ctx := context.Background()
 
 	vol, err := client.CreateVolume(ctx, &ec2.CreateVolumeInput{

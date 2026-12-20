@@ -5,7 +5,8 @@ provider pointed at substrate: a VPC, a subnet, a security group, an IAM role an
 versioned S3 bucket, an SQS queue, an SNS topic, a DynamoDB table, a KMS key, a Secrets Manager
 secret, a CloudWatch metric alarm, an EventBridge rule, a CloudWatch Logs log group, and a Lambda
 function from a zip. The VPC also carries its network controls: the default network ACL, a custom
-ACL with two rules, a DHCP option set, and a flow log.
+ACL with two rules, a DHCP option set, and a flow log. An EC2 instance launches into the subnet from
+the public Amazon Linux 2023 parameter, with stop protection and a `terminate` shutdown behavior.
 
 ## Run it
 
@@ -25,7 +26,7 @@ terraform destroy -auto-approve
 instance-metadata probe and the account lookup) and sets `s3_use_path_style`, because substrate
 serves every bucket from one host. `AWS_ENDPOINT_URL` sends every service to substrate.
 
-The provider is pinned to `6.55.0` in `versions.tf`, and `.terraform.lock.hcl` records its
+The provider is pinned in `versions.tf`, and `.terraform.lock.hcl` records its
 checksums for linux and darwin on amd64 and arm64.
 
 ## The Lambda package

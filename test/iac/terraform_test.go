@@ -36,12 +36,15 @@ func tfProviderVersion(t *testing.T, src string) string {
 
 // tfAddresses is every address `terraform state list` reports after the apply: the
 // fourteen kinds of resource the roadmap review applied (#1597), the bucket's public-access
-// block and default encryption, the VPC's network controls (#1614), and the policy documents the
-// IAM resources are built from.
+// block and default encryption, the VPC's network controls (#1614), an EC2 instance and the
+// public parameter naming its AMI (#1738), and the policy documents the IAM resources are built
+// from.
 var tfAddresses = []string{
 	"data.aws_iam_policy_document.assume_flow_logs",
 	"data.aws_iam_policy_document.assume_lambda",
 	"data.aws_iam_policy_document.handler",
+	"data.aws_ssm_parameter.al2023",
+	"aws_instance.app",
 	"aws_cloudwatch_log_group.flow_logs",
 	"aws_default_network_acl.main",
 	"aws_flow_log.vpc",
@@ -258,4 +261,38 @@ func assertTerraformResources(t *testing.T, ts *emulator.TestServer) {
 	if status != 200 || !strings.Contains(body, `"Runtime":"nodejs22.x"`) {
 		t.Errorf("GetFunction: %d %s", status, body)
 	}
+
+	// The instance holds the attributes the configuration set, read the way the provider reads
+	// them (#1738).
+	status, body = ec2Query(t, ts, "Action=DescribeInstances&Filter.1.Name=tag:Name&Filter.1.Value.1=substrate-tf-app")
+	instanceID := xmlElement(body, "instanceId")
+	if status != 200 || instanceID == "" {
+		t.Fatalf("DescribeInstances: %d %s", status, body)
+	}
+	for attr, want := range map[string]string{
+		"disableApiStop":                    "true",
+		"instanceInitiatedShutdownBehavior": "terminate",
+	} {
+		status, body = ec2Query(t, ts, "Action=DescribeInstanceAttribute&InstanceId="+instanceID+"&Attribute="+attr)
+		if status != 200 || !strings.Contains(body, "<"+attr+"><value>"+want+"</value></"+attr+">") {
+			t.Errorf("DescribeInstanceAttribute %s: %d %s", attr, status, body)
+		}
+	}
+}
+
+// ec2Query sends one EC2 Query request, form-encoded, and returns the status and body.
+func ec2Query(t *testing.T, ts *emulator.TestServer, form string) (int, string) {
+	t.Helper()
+	return awsCall(t, ts, "ec2."+iacRegion+".amazonaws.com", "POST", "/",
+		"application/x-www-form-urlencoded", nil, form+"&Version=2016-11-15")
+}
+
+// xmlElement returns the text of the first element named name in body, or "".
+func xmlElement(body, name string) string {
+	_, rest, found := strings.Cut(body, "<"+name+">")
+	if !found {
+		return ""
+	}
+	text, _, _ := strings.Cut(rest, "<")
+	return text
 }

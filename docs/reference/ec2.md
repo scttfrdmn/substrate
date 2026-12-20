@@ -15,15 +15,15 @@ generated — so a new `case` in the switch has to be given a row by hand.
 
 | Operation | Notes |
 |-----------|-------|
-| RunInstances | A launch naming no subnet lands in the [default VPC](#the-default-vpc)'s default subnet for its `Placement.AvailabilityZone` (zone a when it names none), and is refused with `VPCIdNotSpecified` when the account has none or `InvalidInput` when the zone has no default subnet; a `SubnetId` naming no subnet is `InvalidSubnetID.NotFound` ([#1551](https://github.com/scttfrdmn/substrate/issues/1551)); `InstanceMarketOptions.MarketType=spot` [launches a Spot Instance with its own request](#spot-instance-requests); [requires an AMI that resolves](#runinstances-requires-a-resolvable-ami), from the caller's own images or the [bundled catalog](#which-amis-resolve), and [resolves an `ImageId` of `resolve:ssm:<parameter>`](#an-imageid-may-name-a-systems-manager-parameter); [refuses an AMI whose architecture the instance type cannot run](#an-ami-the-instance-type-cannot-run-is-refused); refuses a launch template identifier [of the wrong shape](#a-missing-launch-template-is-refused-by-the-identifier-named); [merges a named launch template field by field](#a-launch-template-merges-with-the-request-field-by-field); [validates MinCount/MaxCount](#mincount-and-maxcount); [refuses an invalid block device mapping](#a-mapping-aws-refuses-is-refused-with-invalidblockdevicemapping); reports [`groupSet`](#security-groups-on-an-instance), [`blockDeviceMapping`](#an-instance-reports-its-own-block-devices), [`placement`](#an-instance-s-architecture-and-placement-group) (with the placement group named by `Placement.GroupName` or `Placement.GroupId`, which must exist — naming both is `InvalidParameterCombination`), [`architecture`](#an-instance-s-architecture-and-placement-group) and [`metadataOptions`](#instance-metadata-options); the launched instance is born `pending` — see [Seeding an instance-state progression](#seeding-an-instance-state-progression) |
-| DescribeInstances | [Explicit resource IDs](#explicit-resource-ids); reports [`groupSet`](#security-groups-on-an-instance), [`blockDeviceMapping`](#an-instance-reports-its-own-block-devices), [`placement`](#an-instance-s-architecture-and-placement-group), [`architecture`](#an-instance-s-architecture-and-placement-group) and [`metadataOptions`](#instance-metadata-options); fifteen filters, `instance-lifecycle`, `spot-instance-request-id`, `architecture` and `placement-group-name` among them, and [filter names are checked](#one-rule-for-an-unrecognized-filter-name). Paginates on `MaxResults`/`NextToken`, counting instances rather than reservations — see [One offset paginator, shared](#one-offset-paginator-shared) |
-| TerminateInstances | [Explicit resource IDs](#explicit-resource-ids); [honours termination protection, per Availability Zone](#termination-protection-is-honored-one-availability-zone-at-a-time); answers `shutting-down` as its own `currentState` — see [Seeding an instance-state progression](#seeding-an-instance-state-progression) |
-| StopInstances | [Explicit resource IDs](#explicit-resource-ids); answers `stopping` as its own `currentState`, and refuses a `terminated` instance — see [Seeding an instance-state progression](#seeding-an-instance-state-progression) |
+| RunInstances | A launch naming no subnet lands in the [default VPC](#the-default-vpc)'s default subnet for its `Placement.AvailabilityZone` (zone a when it names none), and is refused with `VPCIdNotSpecified` when the account has none or `InvalidInput` when the zone has no default subnet; a `SubnetId` naming no subnet is `InvalidSubnetID.NotFound` ([#1551](https://github.com/scttfrdmn/substrate/issues/1551)); `InstanceMarketOptions.MarketType=spot` [launches a Spot Instance with its own request](#spot-instance-requests); [requires an AMI that resolves](#runinstances-requires-a-resolvable-ami), from the caller's own images or the [bundled catalog](#which-amis-resolve), and [resolves an `ImageId` of `resolve:ssm:<parameter>`](#an-imageid-may-name-a-systems-manager-parameter); [refuses an AMI whose architecture the instance type cannot run](#an-ami-the-instance-type-cannot-run-is-refused); refuses a launch template identifier [of the wrong shape](#a-missing-launch-template-is-refused-by-the-identifier-named); [merges a named launch template field by field](#a-launch-template-merges-with-the-request-field-by-field); [validates MinCount/MaxCount](#mincount-and-maxcount); [refuses an invalid block device mapping](#a-mapping-aws-refuses-is-refused-with-invalidblockdevicemapping); reports [`groupSet`](#security-groups-on-an-instance), [`blockDeviceMapping`](#an-instance-reports-its-own-block-devices), [`placement`](#an-instance-s-architecture-and-placement-group) (with the placement group named by `Placement.GroupName` or `Placement.GroupId`, which must exist — naming both is `InvalidParameterCombination`), [`architecture`](#an-instance-s-architecture-and-placement-group) and [`metadataOptions`](#instance-metadata-options); records `InstanceInitiatedShutdownBehavior`, `DisableApiStop` and `EbsOptimized`, from the request or its launch template, as [instance attributes](#instance-attributes); a `ClientToken` [makes the launch idempotent](#a-client-token-makes-a-launch-idempotent); the launched instance is born `pending` — see [Seeding an instance-state progression](#seeding-an-instance-state-progression) |
+| DescribeInstances | [Explicit resource IDs](#explicit-resource-ids); reports [`groupSet`](#security-groups-on-an-instance), [`blockDeviceMapping`](#an-instance-reports-its-own-block-devices), [`placement`](#an-instance-s-architecture-and-placement-group), [`architecture`](#an-instance-s-architecture-and-placement-group), [`metadataOptions`](#instance-metadata-options), `clientToken`, `ebsOptimized` and `sourceDestCheck`; eighteen filters, `instance-lifecycle`, `spot-instance-request-id`, `architecture`, `placement-group-name`, `client-token`, `ebs-optimized` and `source-dest-check` among them, and [filter names are checked](#one-rule-for-an-unrecognized-filter-name). Paginates on `MaxResults`/`NextToken`, counting instances rather than reservations — see [One offset paginator, shared](#one-offset-paginator-shared) |
+| TerminateInstances | [Explicit resource IDs](#explicit-resource-ids); [honours termination protection, per Availability Zone](#termination-protection-is-honored-one-availability-zone-at-a-time), and [stop protection](#stop-protection-refuses-a-stop-and-a-termination) the same way; answers `shutting-down` as its own `currentState` — see [Seeding an instance-state progression](#seeding-an-instance-state-progression) |
+| StopInstances | [Explicit resource IDs](#explicit-resource-ids); answers `stopping` as its own `currentState`; refuses a `terminated` instance and a [stop-protected](#stop-protection-refuses-a-stop-and-a-termination) one, and then stops none of the instances named — see [Seeding an instance-state progression](#seeding-an-instance-state-progression) |
 | StartInstances | [Explicit resource IDs](#explicit-resource-ids); answers `pending` as its own `currentState`, and refuses a `terminated` instance — see [Seeding an instance-state progression](#seeding-an-instance-state-progression) |
 | RebootInstances | `InstanceId.N` is `Required: Yes` and **nothing reads it**: the operation answers `<return>true</return>` without resolving an ID or touching state. An unchanged `instanceState` is the nominal answer — AWS documents the reboot as asynchronous (*"it only queues a request to reboot"*) and as ignoring a terminated instance — so what diverges is only the refusal: an absent or unknown `InstanceId.N` is answered identically, where every other instance operation [is decided against every ID it names](#an-operation-naming-resources-by-id-is-decided-against-every-one-of-them) |
 | DescribeInstanceStatus | [Explicit resource IDs](#explicit-resource-ids); three of eighteen filters, and [filter names are checked](#one-rule-for-an-unrecognized-filter-name); reports `availabilityZone`, and a [seeded transient state](#seeding-an-instance-state-progression) both in `instanceState` and to its own `instance-state-name` filter. Paginates on `MaxResults`/`NextToken`, with no published range — see [One offset paginator, shared](#one-offset-paginator-shared) |
-| DescribeInstanceAttribute | Five attributes, scalars `<value>`-wrapped — see [Instance attributes](#instance-attributes) |
-| ModifyInstanceAttribute | `InstanceType.Value`, `UserData.Value`, `DisableApiTermination.Value`; the first two [require a stopped instance](#instance-attributes) |
+| DescribeInstanceAttribute | Nine attributes, scalars `<value>`-wrapped — see [Instance attributes](#instance-attributes) |
+| ModifyInstanceAttribute | `InstanceType.Value`, `UserData.Value`, `EbsOptimized.Value`, `DisableApiTermination.Value`, `DisableApiStop.Value`, `InstanceInitiatedShutdownBehavior.Value`, `SourceDestCheck.Value`; the first three [require a stopped instance](#modifying-an-attribute-requires-a-stopped-instance) |
 | DescribeInstanceCreditSpecifications | With `InstanceId.N`, each instance's `standard` or `unlimited` option (`standard` for a non-burstable type); without, the instances whose option is `unlimited`. `instance-id` filter; pages on `MaxResults` (5–1000) — see [Burstable credit specifications](#burstable-credit-specifications) |
 | ModifyInstanceCreditSpecification | Per-instance success or failure, with `InstanceCreditSpecification.NotSupported` for a non-burstable instance; `InvalidCpuCredits` and a duplicate instance refuse the request — see [Burstable credit specifications](#burstable-credit-specifications) |
 | GetDefaultCreditSpecification | The account's default option for a burstable family in the Region; `InvalidInstanceFamily` for any other family |
@@ -33,7 +33,7 @@ generated — so a new `case` in the switch has to be given a row by hand.
 | CreateDefaultVpc | Creates the [default VPC](#the-default-vpc) and everything AWS creates with one; `DefaultVpcAlreadyExists` when the Region has one. Clears the tombstone a deleted default VPC leaves |
 | CreateDefaultSubnet | A `/20` default subnet in the named zone of the [default VPC](#the-default-vpc), by `AvailabilityZone` or `AvailabilityZoneId`; refuses with `DefaultVpcDoesNotExist`, `DefaultSubnetAlreadyExistsInAvailabilityZone` or `InvalidAvailabilityZone`. `Ipv6Native` is unread |
 | DescribeNetworkInterfaces | Every stored [network interface](#network-interfaces), available or attached — each instance's primary, the secondaries a launch creates and every `CreateNetworkInterface` — plus the interfaces of an instance recorded before interfaces were stored. Substrate mints none for a Lambda function or load balancer. [Explicit resource IDs](#explicit-resource-ids) (`InvalidNetworkInterfaceID.NotFound`/`.Malformed`); twenty-four filters evaluated, `tag:<key>` among them, and the rest inert, with [filter names checked](#one-rule-for-an-unrecognized-filter-name); paginates on `MaxResults`/`NextToken` over 5–1000 (#1519, #1522) |
-| CreateNetworkInterface | An `available` interface in `SubnetId` (required and checked), with an address from the [subnet's allocator](#private-ip-addresses): `PrivateIpAddress`, the `PrivateIpAddresses.N` entry marked `Primary`, or the next free one; further `PrivateIpAddresses.N` and `SecondaryPrivateIpAddressCount` are secondary addresses. `SecurityGroupId.N`, or the VPC's `default` group; `Description`; `InterfaceType` (`efa-only` takes no address); `TagSpecification.N` scoped to `network-interface`. `ClientToken` is not read — see [Network interfaces](#network-interfaces) (#1522) |
+| CreateNetworkInterface | An `available` interface in `SubnetId` (required and checked), with an address from the [subnet's allocator](#private-ip-addresses): `PrivateIpAddress`, the `PrivateIpAddresses.N` entry marked `Primary`, or the next free one; further `PrivateIpAddresses.N` and `SecondaryPrivateIpAddressCount` are secondary addresses. `SecurityGroupId.N`, or the VPC's `default` group; `Description`; `InterfaceType` (`efa-only` takes no address); `TagSpecification.N` scoped to `network-interface`. `ClientToken` makes the create idempotent and is echoed as `clientToken` — see [Network interfaces](#network-interfaces) (#1522) |
 | AttachNetworkInterface | Attaches an `available` interface in the instance's zone at `DeviceIndex` on `NetworkCardIndex`, answering an `eni-attach-` `attachmentId` and `networkCardIndex`; the attachment's `DeleteOnTermination` is `false`. An interface already attached is `InvalidNetworkInterface.InUse`, a device index the instance uses is `InvalidParameterValue`, and a terminated instance is `IncorrectInstanceState` — see [Network interfaces](#network-interfaces) (#1522) |
 | DetachNetworkInterface | By `AttachmentId` (`InvalidAttachmentID.NotFound`, `InvalidNetworkInterfaceAttachmentId.Malformed`); the interface goes `available`, keeps its addresses, and reports the attachment as `detached`. The primary — device index 0 on network card 0 — is `OperationNotPermitted`. `Force` is accepted and changes nothing (#1522) |
 | DeleteNetworkInterface | Deletes an `available` interface and releases its addresses; an attached one is `InvalidNetworkInterface.InUse` (#1522) |
@@ -203,7 +203,7 @@ one is refused on its neighbour — `tag:<key>` most conspicuously (see below).
 
 | Operation | Evaluated | Documented but inert |
 |---|---|---|
-| DescribeInstances | `architecture`, `availability-zone`, `image-id`, `instance-id`, `instance-lifecycle`, `instance-state-code`, `instance-state-name`, `instance-type`, `key-name`, `placement-group-name`, `spot-instance-request-id`, `subnet-id`, `tag-key`, `tag:<key>`, `vpc-id` | the other 121 — the `network-interface.*`, `block-device-mapping.*`, `metadata-options.*`, `capacity-reservation*`, `private-dns-name-options.*`, `iam-instance-profile.*` and `operator.*` families, plus `platform`, `tenancy`, `root-device-type`, `owner-id` and the rest |
+| DescribeInstances | `architecture`, `availability-zone`, `client-token`, `ebs-optimized`, `image-id`, `instance-id`, `instance-lifecycle`, `instance-state-code`, `instance-state-name`, `instance-type`, `key-name`, `placement-group-name`, `source-dest-check`, `spot-instance-request-id`, `subnet-id`, `tag-key`, `tag:<key>`, `vpc-id` | the other 118 — the `network-interface.*`, `block-device-mapping.*`, `metadata-options.*`, `capacity-reservation*`, `private-dns-name-options.*`, `iam-instance-profile.*` and `operator.*` families, plus `platform`, `tenancy`, `root-device-type`, `owner-id` and the rest |
 | DescribeImages | `architecture`, `block-device-mapping.snapshot-id`, `description`, `hypervisor`, `image-id`, `image-type`, `is-public`, `name`, `owner-alias`, `owner-id`, `platform`, `public-ssm-parameter-name`, `root-device-name`, `root-device-type`, `state`, `tag-key`, `tag:<key>`, `virtualization-type` | the other 25 — the `block-device-mapping.*` (bar `snapshot-id`), `image-watermark.*`, `product-code*`, `source-image*` and `state-reason-*` families, plus `creation-date`, the ENA/sriov and kernel/ramdisk names, the Allowed-AMIs and Free-Tier markers and the rest |
 | DescribeVolumes | `attachment.delete-on-termination`, `attachment.device`, `attachment.instance-id`, `availability-zone`, `size`, `snapshot-id`, `status`, `tag-key`, `tag:<key>`, `volume-id`, `volume-type` | `attachment.attach-time`, `attachment.status`, `availability-zone-id`, `create-time`, `encrypted`, `fast-restored`, `multi-attach-enabled`, `operator.managed`, `operator.principal` |
 | DescribeSnapshots | `description`, `encrypted`, `owner-id`, `progress`, `snapshot-id`, `start-time`, `status`, `tag-key`, `tag:<key>`, `volume-id`, `volume-size` | `owner-alias`, `storage-tier`, `transfer-type` |
@@ -1765,8 +1765,15 @@ an `available` interface with no attachment exists, and `DescribeNetworkInterfac
 | an unknown attachment | `InvalidAttachmentID.NotFound` | the client-error table |
 | a malformed attachment | `InvalidNetworkInterfaceAttachmentId.Malformed` | the client-error table |
 
-**What is not modeled.** `ClientToken` on `CreateNetworkInterface` is not read, so a retry
-creates a second interface; IPv6 addresses and prefixes, MAC addresses, Elastic IP associations
+**`ClientToken`.** `CreateNetworkInterface` is on EC2's list of actions that are idempotent using
+a client token, and follows [the launch's rules](#a-client-token-makes-a-launch-idempotent): a retry
+with the same token and the same parameters answers the interface first created, as it is now, and
+creates nothing; one with other parameters is `IdempotentParameterMismatch`; the token is echoed
+as `clientToken` only when one was sent. A retry whose interface has since been deleted is
+`InvalidNetworkInterfaceID.NotFound`, which is substrate's reading: the guide does not say what a
+retry answers once the resource it created is gone.
+
+**What is not modeled.** IPv6 addresses and prefixes, MAC addresses, Elastic IP associations
 on an interface, and requester-managed interfaces (a NAT gateway's, a load balancer's, a Lambda
 function's) are not recorded. An attachment completes within the request, with no `attaching` or
 `detaching` phase. Once detached, an available interface goes on reporting its last attachment
@@ -2817,8 +2824,9 @@ exist — and for the operation where it would matter most it cannot launder a s
 past a policy, because AWS documents `TerminateInstances` as all-or-nothing ("If you specify
 multiple instances and the request fails (for example, because of a single incorrect instance
 ID), none of the instances are terminated") and substrate resolves every ID before it
-terminates any. `StopInstances` and `StartInstances` are not atomic, so there the batch is
-simply authorized as the resources that exist. Substrate states no ordering between the 403
+terminates any, as it does before `StopInstances` [stops any](#stop-protection-refuses-a-stop-and-a-termination).
+`StartInstances` is not atomic, so there the batch is simply authorized as the resources that
+exist. Substrate states no ordering between the 403
 and the 404: no AWS page publishes one.
 
 The case is narrower than it sounds, and worth stating so a policy is not written against a
@@ -2917,13 +2925,17 @@ nothing could observe it, so a consumer could not assert that the user data thei
 intended reached the instance — including the value a
 [launch template supplied](#a-launch-template-merges-with-the-request-field-by-field).
 
-Five attributes are readable, being the ones that correspond to state substrate holds:
+Nine attributes are readable, being the ones that correspond to state substrate holds:
 
 | `Attribute` | Reports |
 |---|---|
 | `userData` | The value as stored, still base64-encoded |
 | `instanceType` | |
 | `disableApiTermination` | `true` or `false`; recorded at launch — from the request or its [launch template](#what-a-launch-template-stores) — and by `ModifyInstanceAttribute` |
+| `disableApiStop` | `true` or `false`, recorded as `disableApiTermination` is; see [Stop protection](#stop-protection-refuses-a-stop-and-a-termination) |
+| `instanceInitiatedShutdownBehavior` | `stop` or `terminate`, recorded as `disableApiTermination` is, and `stop` when neither the request nor its template names one — `RunInstances`' published default. Any other value is `InvalidParameterValue` |
+| `ebsOptimized` | `true` or `false`, recorded as `disableApiTermination` is, and `false` when neither names it — `RunInstances`' published default, which holds even for a type AWS makes EBS-optimized by default: the Terraform AWS provider's `aws_instance` page says such an instance "will show as disabled" |
+| `sourceDestCheck` | `true` or `false`, being the instance's **primary network interface's** attribute: `ModifyInstanceAttribute` writes it to that interface, `ModifyNetworkInterfaceAttribute` on the interface changes what the instance reports, and an interface never modified reports `true` |
 | `groupSet` | `groupSet>item` with `groupId`/`groupName`, the same shape [`DescribeInstances` reports](#security-groups-on-an-instance) |
 | `blockDeviceMapping` | `blockDeviceMapping>item`, the same set [an instance reports](#an-instance-reports-its-own-block-devices) |
 
@@ -2952,17 +2964,16 @@ as [everywhere else](#explicit-resource-ids).
 ### Unmodelled attributes are refused, not defaulted
 
 Every other name in the documented valid-values list — `kernel`, `ramdisk`,
-`sourceDestCheck`, `productCodes`, `ebsOptimized`, `rootDeviceName`,
-`sriovNetSupport`, `enaSupport`, `enclaveOptions`,
-`instanceInitiatedShutdownBehavior`, `disableApiStop` — is rejected:
+`productCodes`, `rootDeviceName`, `sriovNetSupport`, `enaSupport`,
+`enclaveOptions` — is rejected:
 
 ```
 InvalidParameterValue: Value (enaSupport) for parameter attribute is invalid. Unknown attribute.
 ```
 
 The status is `400`, and the offending value is interpolated. Refusing is deliberate
-rather than a gap: answering `sourceDestCheck` with a default `false` would be
-indistinguishable from a real instance that has it disabled, and a consumer asserting
+rather than a gap: answering `productCodes` with an empty set would be
+indistinguishable from a real instance that has none, and a consumer asserting
 on it would get a green test built on a value substrate invented.
 
 This message has the strongest provenance of any in the EC2 plugin. It is **captured
@@ -2995,8 +3006,10 @@ an SDK maps a present-but-empty element to an empty struct and an omitted one to
 
 ### Modifying an attribute requires a stopped instance
 
-`ModifyInstanceAttribute` writes `InstanceType.Value`, `UserData.Value` and
-`DisableApiTermination.Value`. The first two require the instance to be `stopped`:
+`ModifyInstanceAttribute` writes `InstanceType.Value`, `UserData.Value`, `EbsOptimized.Value`,
+`DisableApiTermination.Value`, `DisableApiStop.Value`, `InstanceInitiatedShutdownBehavior.Value`
+and `SourceDestCheck.Value` — the `.Value` forms; the `Attribute`/`Value` pair is not read. The
+first three require the instance to be `stopped`:
 
 ```
 IncorrectInstanceState: The instance 'userData' attribute cannot be modified while the
@@ -3014,11 +3027,18 @@ running instance. `ModifyInstanceAttribute`'s Example 1 states the requirement p
 "The instance must be in the `stopped` state." A test that asserted the old behaviour
 will now see a `400`.
 
+`ebsOptimized` is gated by the EC2 user guide's page on EBS optimization: "You can enable or
+disable optimization for an existing instance by modifying its Amazon EBS–optimized instance
+attribute. If the instance is running, you must stop it first."
+
 `disableApiTermination` is deliberately **exempt** from the gate, because `RunInstances`'
 reference says so: "You can enable termination protection when you launch an instance,
 while the instance is running, or while the instance is stopped." Gating it would refuse
 a call real EC2 accepts — the same class of defect as accepting one real EC2 refuses,
-just harder to notice, since it looks like extra rigor.
+just harder to notice, since it looks like extra rigor. `disableApiStop` is exempt for the same
+reason, on the stop protection guide's word: "You can set the value of this attribute when you
+launch the instance, while the instance is running, or while the instance is stopped." So are
+`instanceInitiatedShutdownBehavior` and `sourceDestCheck`, which no page names as stopped-only.
 
 `UserData.Value` is read with a presence check rather than a non-empty one, so clearing
 an instance's user data is expressible: `UserData.Value=` on a stopped instance empties
@@ -3100,6 +3120,41 @@ One divergence remains, unrelated to protection and pre-existing: substrate repo
 terminated instance as code `48` `terminated` immediately, where real EC2 reports code `32`
 `shutting-down` first and settles to `48`. A consumer polling for `shutting-down` will never
 observe it. That is tracked separately.
+
+### Stop protection refuses a stop and a termination
+
+`DisableApiStop` is stop protection ([#1738](https://github.com/scttfrdmn/substrate/issues/1738)).
+It is recorded at launch, from the request or its [launch template](#what-a-launch-template-stores),
+changed by `ModifyInstanceAttribute` in any state, and reported by `DescribeInstanceAttribute` as
+`disableApiStop`.
+
+`StopInstances` refuses a protected instance with `OperationNotPermitted`, `400`, and the message
+EC2 is observed to send — the answer quoted in the AWS re:Post question "Unable to stop EC2
+instance" and, from boto3, in cloud-custodian#8007:
+
+```
+OperationNotPermitted: The instance 'i-0123456789abcdef0' may not be stopped. Modify its
+'disableApiStop' instance attribute and try again.
+```
+
+Every instance a `StopInstances` names is resolved and checked before any is stopped, so a request
+naming a protected instance, a terminated one or an unknown ID stops none of them. That is
+substrate's reading: the `StopInstances` reference does not say what a partly refused request does
+with the rest.
+
+Stop protection refuses a termination too. The
+[stop protection guide](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/ec2-stop-protection.html)
+says it "not only prevents your instance from being accidentally stopped, but also from accidental
+termination when using the console, AWS CLI, or API. However, it does not automatically set the
+DisableApiTermination attribute." So `TerminateInstances` treats a stop-protected instance as a
+termination-protected one, [one Availability Zone at a time](#termination-protection-is-honored-one-availability-zone-at-a-time),
+and answers "may not be terminated" in place of "may not be stopped", which cloud-custodian#7597
+quotes. The zone grouping is substrate's reading, since that sentence is all the guide says. An
+instance carrying both protections is refused for termination protection, and a stop-protected
+one still reads `disableApiTermination` `false`.
+
+The guide's "You can't enable stop protection for Spot Instances" is not enforced: no page
+publishes the answer EC2 sends.
 
 ## Spot Instance requests
 
@@ -3205,6 +3260,43 @@ describe two parameters AWS documents as used together; the defect is the *value
 
 The upper bound is a per-account, per-instance-type quota substrate does not model,
 so it is not enforced: any count at or above 1 is accepted.
+
+## A client token makes a launch idempotent
+
+`RunInstances` is on EC2's list of actions that are
+[idempotent using a client token](https://docs.aws.amazon.com/ec2/latest/devguide/ec2-api-idempotency.html),
+and the SDKs fill `ClientToken` in on every call — botocore's model marks it `idempotencyToken` —
+so an SDK retrying a launch whose response it lost sends the same token again. Substrate keeps the
+guide's rules ([#1758](https://github.com/scttfrdmn/substrate/issues/1758)):
+
+- **A retry launches nothing.** The same token with the same parameters answers the reservation
+  the first request made — its `reservationId` and its instances — and creates nothing and draws
+  no identifier. Each instance is reported as it is now, which the guide allows ("the result might
+  contain updated information, such as the current creation status"): a retry after the instance
+  settled reports `running` rather than the launch's `pending`, and one after a stop reports
+  `stopped`. A [seeded progression](#seeding-an-instance-state-progression) is peeked, not spent.
+- **Other parameters are a mismatch.** The same token with any parameter different is
+  `IdempotentParameterMismatch`, `400`, with the message EC2 is observed to send (Server Fault
+  question 818956, terraform-provider-aws#39625): "Arguments on this idempotent request are
+  inconsistent with arguments used in previous request(s)."
+- **The scope is the account, the Region, and a named zone.** "Requests are idempotent in each
+  Region." A launch naming a zone — `Placement.AvailabilityZone`, or a `SubnetId`, top-level or
+  the primary interface's, whose zone it takes — has what the guide calls zonal idempotency, and
+  the same token launches again in another zone. That is how the guide's exception for "the
+  Region or Availability Zone" is kept: a zone is part of the scope, not of the comparison.
+- **A failure records nothing.** A refused launch records no token, so its retry is a new
+  attempt, as the guide's retry table expects of a `400`.
+- **A token never expires.** No page publishes how long EC2 keeps one, and an expiry on the
+  simulated clock would make a retry's outcome depend on how much simulated time a test had spent.
+- **A token is up to 64 ASCII characters.** A longer one, or one with a character outside
+  printable ASCII, is `InvalidParameterValue`, which is substrate's reading and message: no page
+  publishes a code for it.
+
+Each launched instance records its token and reports it as `clientToken`, and `DescribeInstances`
+evaluates the `client-token` filter, so a caller can find what a token launched. Instances that
+CreateFleet, a Spot request or an Auto Scaling group launch carry none. `CreateNetworkInterface`
+keeps the same rules with a Regional scope — see [Network interfaces](#network-interfaces) — and
+`CreateNatGateway` keeps its own, in [Seeding a NAT gateway progression](#seeding-a-nat-gateway-progression).
 
 ## Instance types are a seeded catalog
 

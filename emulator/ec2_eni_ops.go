@@ -113,8 +113,20 @@ func ec2ParsePrivateAddresses(params map[string]string) (primary string, seconda
 // createNetworkInterface handles CreateNetworkInterface: an available interface in the subnet,
 // with an address from the subnet's range, the groups the request names or the VPC's default
 // group, the description, and TagSpecification.N tags scoped to network-interface.
+//
+// CreateNetworkInterface is on EC2's list of actions "idempotent using a client token" (#1739): a
+// retry with the same ClientToken and parameters answers the interface the first request created,
+// as it is now, and creates nothing; one with other parameters is IdempotentParameterMismatch; see
+// ec2_client_token.go. The token is echoed as clientToken. A retry whose interface has since been
+// deleted is InvalidNetworkInterfaceID.NotFound, which is substrate's reading: the interface is
+// gone, so there is nothing to answer it with, and creating another would be the "further
+// actions" a retry must not perform.
 func (p *EC2Plugin) createNetworkInterface(reqCtx *RequestContext, req *AWSRequest) (*AWSResponse, error) {
 	ctx := context.Background()
+	token, awsErr := ec2ReadClientToken(ec2ClientTokenKindNetworkInterface, req.Params)
+	if awsErr != nil {
+		return nil, awsErr
+	}
 	subnetID := req.Params["SubnetId"]
 	interfaceType := req.Params["InterfaceType"]
 	switch interfaceType {
@@ -140,6 +152,14 @@ func (p *EC2Plugin) createNetworkInterface(reqCtx *RequestContext, req *AWSReque
 	// concurrent DeleteSubnet or DeleteSecurityGroup cannot remove what this has just checked.
 	p.sgMu.Lock()
 	defer p.sgMu.Unlock()
+	// Before anything is read for the create or an identifier is drawn, so a retry draws none.
+	tokenRec, err := p.lookupClientToken(reqCtx, token)
+	if err != nil {
+		return nil, err
+	}
+	if tokenRec != nil {
+		return p.networkInterfaceForClientToken(reqCtx, tokenRec, token.value)
+	}
 	subnetData, err := p.state.Get(ctx, ec2Namespace, "subnet:"+reqCtx.AccountID+"/"+reqCtx.Region+"/"+subnetID)
 	if err != nil {
 		return nil, fmt.Errorf("ec2 createNetworkInterface get subnet: %w", err)
@@ -209,13 +229,38 @@ func (p *EC2Plugin) createNetworkInterface(reqCtx *RequestContext, req *AWSReque
 	if err := txn.commit(); err != nil {
 		return nil, err
 	}
+	if err := p.recordClientToken(reqCtx, token, rec.NetworkInterfaceID, nil); err != nil {
+		return nil, err
+	}
+	return p.createNetworkInterfaceResponse(reqCtx, rec, token.value)
+}
+
+// createNetworkInterfaceResponse answers CreateNetworkInterface for rec, echoing clientToken when
+// the request carried one.
+func (p *EC2Plugin) createNetworkInterfaceResponse(reqCtx *RequestContext, rec EC2NetworkInterfaceRecord, clientToken string) (*AWSResponse, error) {
 	type response struct {
 		XMLName          xml.Name                `xml:"CreateNetworkInterfaceResponse"`
 		XMLNS            string                  `xml:"xmlns,attr"`
 		NetworkInterface ec2NetworkInterfaceItem `xml:"networkInterface"`
+		ClientToken      string                  `xml:"clientToken,omitempty"`
 	}
 	return ec2XMLResponse(http.StatusOK, response{
 		XMLNS:            "http://ec2.amazonaws.com/doc/2016-11-15/",
 		NetworkInterface: p.ec2NetworkInterfaceItemFor(reqCtx, rec, false),
+		ClientToken:      clientToken,
 	})
+}
+
+// networkInterfaceForClientToken answers a CreateNetworkInterface retry with the interface the
+// token's first request created, as it is now; see [EC2Plugin.createNetworkInterface] for a retry
+// whose interface has been deleted.
+func (p *EC2Plugin) networkInterfaceForClientToken(reqCtx *RequestContext, tokenRec *ec2ClientTokenRecord, clientToken string) (*AWSResponse, error) {
+	rec, found, err := p.loadNetworkInterface(context.Background(), reqCtx.AccountID, reqCtx.Region, tokenRec.ResourceID)
+	if err != nil {
+		return nil, fmt.Errorf("ec2 createNetworkInterface client token: %w", err)
+	}
+	if !found {
+		return nil, ec2NetworkInterfaceIDKind.notFoundError(tokenRec.ResourceID)
+	}
+	return p.createNetworkInterfaceResponse(reqCtx, rec, clientToken)
 }

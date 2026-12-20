@@ -102,6 +102,30 @@ type EC2Instance struct {
 	// [ec2TerminationProtectionBlocked].
 	DisableAPITermination bool `json:"disable_api_termination,omitempty"`
 
+	// DisableAPIStop reports whether stop protection is enabled (#1738): RunInstances'
+	// DisableApiStop, a launch template's, or ModifyInstanceAttribute's DisableApiStop.Value. AWS
+	// documents the default as false, the zero value. StopInstances refuses a protected instance,
+	// and so does TerminateInstances; see [ec2StopProtectedError].
+	DisableAPIStop bool `json:"disable_api_stop,omitempty"`
+
+	// EbsOptimized is RunInstances' EbsOptimized, a launch template's, or ModifyInstanceAttribute's
+	// EbsOptimized.Value (#1738), reported as Instance's ebsOptimized. AWS documents the default as
+	// false, the zero value.
+	EbsOptimized bool `json:"ebs_optimized,omitempty"`
+
+	// InstanceInitiatedShutdownBehavior is stop or terminate (#1738), from RunInstances, a launch
+	// template or ModifyInstanceAttribute. It is recorded and reported, never acted on: a shutdown
+	// initiated from inside the instance is the instance's own work, which substrate does not run.
+	// An instance from an event log predating the field reads back empty, which reports as stop,
+	// the published default; see [ec2InstanceShutdownBehavior].
+	InstanceInitiatedShutdownBehavior string `json:"instance_initiated_shutdown_behavior,omitempty"`
+
+	// ClientToken is the ClientToken the RunInstances that launched the instance carried (#1758),
+	// which Instance reports as clientToken, "The idempotency token you provided when you launched
+	// the instance, if applicable". Empty when the launch carried none, and for an instance a
+	// fleet, a Spot request or an Auto Scaling group launched.
+	ClientToken string `json:"client_token,omitempty"`
+
 	// MetadataOptions is the instance metadata options the launch and its template stated,
 	// merged per option, as later changed by ModifyInstanceMetadataOptions (#1471). Nil when
 	// none was stated, which is what an instance from an event log predating the field reads
@@ -1136,6 +1160,15 @@ type EC2LaunchTemplateData struct {
 	// is: absent is a third state, and a template that said nothing must neither read back as
 	// false nor override a launch that said true (#1471).
 	DisableAPITermination string `json:"disableApiTermination,omitempty"`
+
+	// DisableAPIStop and EbsOptimized are LaunchTemplateData.DisableApiStop and EbsOptimized, kept
+	// as the raw "true"/"false" parameter for the reason DisableAPITermination is (#1738).
+	DisableAPIStop string `json:"disableApiStop,omitempty"`
+	EbsOptimized   string `json:"ebsOptimized,omitempty"`
+
+	// InstanceInitiatedShutdownBehavior is LaunchTemplateData.InstanceInitiatedShutdownBehavior,
+	// stop or terminate, or empty when the template states none (#1738).
+	InstanceInitiatedShutdownBehavior string `json:"instanceInitiatedShutdownBehavior,omitempty"`
 
 	// CPUCredits is the template's CreditSpecification.CpuCredits, standard or unlimited, or
 	// empty when the template states none.

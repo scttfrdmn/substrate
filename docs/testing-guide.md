@@ -174,6 +174,11 @@ simulated clock.
   order the scheduler runs them, so the identifiers minted from them can swap between
   runs. Requests that do not overlap are assigned in the order they arrive.
 - **The `Date` response header**, which the HTTP server writes from the wall clock.
+- **An idempotency token the SDK fills in.** An SDK sends a random UUID for an unset member
+  the API model marks as an idempotency token, such as EC2 `RunInstances`' `ClientToken`, and a
+  service that records the token and echoes it, as EC2 does, answers each run differently. For
+  `RunTwice` below, give the client a deterministic token provider (`IdempotencyTokenProvider`
+  in aws-sdk-go-v2's client options) or set the token on each request.
 - **Substrate's bookkeeping IDs**: event IDs, snapshot IDs, and replay and recording
   session IDs. No AWS call observes them.
 - **Request IDs repeat after a reset.** The reset rewinds the sequence, so a server's event
@@ -203,8 +208,8 @@ Two helpers check the coverage above (#1628). Which one a journey uses depends o
   - Bodies are compared as [replay](#what-a-replay-compares) compares them: JSON member order
     is ignored, and collection order is compared.
   - Each run is a subtest, `first` and `second`.
-  - The journey must not send requests concurrently, read the wall clock, or depend on a server
-    another test shares.
+  - The journey must not send requests concurrently, read the wall clock, depend on a server
+    another test shares, or let its SDK fill [idempotency tokens](#deterministic-runs) at random.
   - `emulator.CompareRecordedRuns(first, second)` makes the same comparison on two event logs
     you already hold.
 - **`emulator.RunThenReplay(t, epoch, journey)` is for an external tool whose calls depend on

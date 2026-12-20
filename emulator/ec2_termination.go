@@ -29,17 +29,33 @@ import (
 //
 // When two protected instances share a zone the first in request order is
 // reported, so the error names a stable instance across replays.
-func ec2TerminationProtectionBlocked(instances []EC2Instance) map[string]string {
-	blocked := make(map[string]string)
+//
+// An instance is protected by termination protection or by stop protection: the
+// stop protection guide says it "not only prevents your instance from being
+// accidentally stopped, but also from accidental termination when using the
+// console, AWS CLI, or API" (#1738). Applying the same zone grouping to it is
+// substrate's reading, since that sentence is all the guide says.
+func ec2TerminationProtectionBlocked(instances []EC2Instance) map[string]EC2Instance {
+	blocked := make(map[string]EC2Instance)
 	for _, inst := range instances {
-		if !inst.DisableAPITermination {
+		if !inst.DisableAPITermination && !inst.DisableAPIStop {
 			continue
 		}
 		if _, seen := blocked[inst.AvailabilityZone]; !seen {
-			blocked[inst.AvailabilityZone] = inst.InstanceID
+			blocked[inst.AvailabilityZone] = inst
 		}
 	}
 	return blocked
+}
+
+// ec2TerminationRefusal is the refusal for terminating inst, which
+// [ec2TerminationProtectionBlocked] found protected. Termination protection is
+// named when it is set, and stop protection otherwise.
+func ec2TerminationRefusal(inst EC2Instance) *AWSError {
+	if inst.DisableAPITermination {
+		return ec2TerminationProtectedError(inst.InstanceID)
+	}
+	return ec2StopProtectedError(inst.InstanceID, "terminated")
 }
 
 // ec2TerminationProtectedError reports that instanceID may not be terminated
