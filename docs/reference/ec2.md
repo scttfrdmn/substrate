@@ -984,19 +984,22 @@ network interface read back with a `NetworkInterfaces` key it was never sent. An
 default (true for an interface the launch creates) either way.
 
 These `RequestLaunchTemplateData` members are stored, read back and applied at launch:
-`BlockDeviceMapping.N`, `DisableApiTermination`, `IamInstanceProfile`, `ImageId`,
-`InstanceType`, `KeyName`, `MetadataOptions`, `NetworkInterface.N`, `SecurityGroupId.N` (every
-index — only the first was read before #1471), `TagSpecification.N` scoped to `instance` or
-`volume`, and `UserData`. `DisableApiTermination` is three-valued like
+`BlockDeviceMapping.N`, `CreditSpecification` ([burstable credits](#burstable-credit-specifications)),
+`DisableApiStop`, `DisableApiTermination`, `EbsOptimized`, `IamInstanceProfile`, `ImageId`,
+`InstanceInitiatedShutdownBehavior`, `InstanceType`, `KeyName`, `MetadataOptions`,
+`NetworkInterface.N`, `SecurityGroupId.N` (every index — only the first was read before #1471),
+`TagSpecification.N` scoped to `instance`, `volume` or `network-interface`, and `UserData`.
+`DisableApiTermination`, `DisableApiStop` and `EbsOptimized` are three-valued like
 `AssociatePublicIpAddress`: absent leaves the launch's own value, so a template that says nothing
-does not read back as `false`.
+does not read back as `false`. Each is refused with `InvalidParameterValue` unless it is `true`
+or `false`, and `InstanceInitiatedShutdownBehavior` unless it is `stop` or `terminate`
+([#1738](https://github.com/scttfrdmn/substrate/issues/1738)).
 
 **Not read**, and therefore neither stored nor read back: `CapacityReservationSpecification`,
-`CpuOptions`, `CreditSpecification`, `DisableApiStop`, `EbsOptimized`, `EnclaveOptions`,
-`HibernationOptions`, `InstanceInitiatedShutdownBehavior`, `InstanceMarketOptions`,
+`CpuOptions`, `EnclaveOptions`, `HibernationOptions`, `InstanceMarketOptions`,
 `InstanceRequirements`, `KernelId`, `LicenseSpecification.N`, `MaintenanceOptions`, `Monitoring`,
 `NetworkPerformanceOptions`, `Operator`, `Placement`, `PrivateDnsNameOptions`, `RamDiskId`,
-`SecurityGroup.N` (names), and the `network-interface` and `spot-instances-request` tag scopes.
+`SecurityGroup.N` (names), and the `spot-instances-request` tag scope.
 Each is a property no instance record here carries, so storing one would read back a value no
 launch honours.
 
