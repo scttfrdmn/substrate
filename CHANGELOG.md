@@ -32,6 +32,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - EC2: private addresses come from the subnet's CIDR, unique and skipping its five reserved addresses; `availableIpAddressCount` reports what is left (#1592).
 - Docs: Cloud Map `DiscoverInstances`, Step Functions `StartSyncExecution` and Omics runs need SDK host-prefix injection off against a custom endpoint (#1745).
 
+### Security
+
+- Build: toolchain go1.26.12, `golang.org/x/net` v0.64.0 and an `apk upgrade` in the runtime image clear newly published Go and Alpine advisories (#1759).
+
 ### Compatibility
 
 - Lambda: `CreateEventSourceMapping` on an SQS queue refuses `StartingPosition`; drop it from the request. An SQS mapping created without `BatchSize` now reads 10, not 100 (#1659).
