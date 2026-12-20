@@ -18,6 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - EC2: `CreateNetworkInterface` honours `ClientToken`, answering a retry with the interface first created and echoing `clientToken` (#1739).
 - EC2: instances record shutdown behaviour, stop protection and `EbsOptimized`; stop protection refuses `StopInstances` and `TerminateInstances`; `sourceDestCheck` reads and modifies (#1738).
 - EC2: a launch mapping naming an AMI's own device overrides it, keeping the device's size, type, IOPS and encryption it leaves unset, as Terraform's `root_block_device` needs (#1738).
+- S3: bodies are stored under a hash of the exact key and version ID, so distinct keys never share one; multipart uploads into versioned buckets create versions (#1755).
 
 ### Security
 
@@ -31,6 +32,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - EC2: give an SDK client in a `RunTwice` journey a deterministic idempotency token provider (aws-sdk-go-v2: `ec2.Options.IdempotencyTokenProvider`), or set `ClientToken` yourself; the SDK's random token now reaches state and responses (#1758).
 - EC2: re-record an event log in which a launch names one of a registered AMI's own devices; that volume now takes the device's size, type, IOPS, throughput, `DeleteOnTermination` and encryption the launch left unset (#1738).
 - EC2: stop an instance before `ModifyInstanceAttribute` sets `EbsOptimized.Value`; a `StopInstances` naming a terminated, stop-protected or unknown instance now stops none of those named (#1738).
+- S3: an embedder passing a disk-backed `Options["filesystem"]` gets a new layout, `/<bucket>/<sha256(key)>` and `/<bucket>/.versions/<sha256(key)>/<sha256(versionId)>` in lowercase hex; bodies written in the old layout are not read (#1755).
 
 ## [v0.135.0] - 2026-12-20
 

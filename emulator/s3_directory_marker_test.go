@@ -17,8 +17,9 @@ import (
 // removed the afero directory node that holds the keys beneath it, so the next
 // delete of a child panicked inside MemMapFs and surfaced as a 500.
 //
-// The invariant these assert is that the afero mirror holds object *bodies*, and
-// a marker has none: no marker key may reach the filesystem on any path.
+// The invariant these assert is that a marker is an ordinary object whose body has a
+// path of its own (#1755): it is never the directory node that holds the bodies of
+// the keys beneath it, so writing or removing it cannot strand them.
 
 // TestS3_DirectoryMarker_DeleteDoesNotStrandChildren walks the reproduction from
 // the issue — create a marker, create a key beneath it, delete the marker, then
@@ -105,9 +106,9 @@ func TestS3_DirectoryMarker_DeleteThenReadChild(t *testing.T) {
 		"the marker itself is gone")
 }
 
-// TestS3_DirectoryMarker_DeleteLeavesFilesystemIntact inspects the afero mirror
-// directly: the marker was never written to it, so its delete must leave the
-// directory node MkdirAll created for the child untouched.
+// TestS3_DirectoryMarker_DeleteLeavesFilesystemIntact inspects the payload
+// filesystem directly: the marker's delete removes the marker's own body file and
+// leaves the child's where it was.
 func TestS3_DirectoryMarker_DeleteLeavesFilesystemIntact(t *testing.T) {
 	t.Parallel()
 	srv, fs := newS3TestServer(t)
@@ -116,21 +117,26 @@ func TestS3_DirectoryMarker_DeleteLeavesFilesystemIntact(t *testing.T) {
 	s3Request(t, srv, http.MethodPut, "/marker-fs/dir/", []byte{}, nil)
 	s3Request(t, srv, http.MethodPut, "/marker-fs/dir/a.txt", []byte("a"), nil)
 
+	markerPath := emulator.S3BodyPathForTest("marker-fs", "dir/")
+	exists, err := afero.Exists(fs, markerPath)
+	require.NoError(t, err)
+	require.True(t, exists, "the marker's body is a file of its own")
+
 	require.Equal(t, http.StatusNoContent,
 		s3Request(t, srv, http.MethodDelete, "/marker-fs/dir/", nil, nil).Code)
 
-	exists, err := afero.DirExists(fs, "/marker-fs/dir")
+	exists, err = afero.Exists(fs, markerPath)
 	require.NoError(t, err)
-	assert.True(t, exists, "the directory node holding the child must survive the marker's delete")
+	assert.False(t, exists, "the marker's delete removes the marker's body")
 
-	body, readErr := afero.ReadFile(fs, "/marker-fs/dir/a.txt")
-	require.NoError(t, readErr)
+	body, readErr := afero.ReadFile(fs, emulator.S3BodyPathForTest("marker-fs", "dir/a.txt"))
+	require.NoError(t, readErr, "the child's body must survive the marker's delete")
 	assert.Equal(t, "a", string(body))
 }
 
 // TestS3_DirectoryMarker_VersionedDelete covers the versioned branches: a marker
-// written and permanently deleted by version ID must not touch the mirror either,
-// since its versioned path collides the same way.
+// written and permanently deleted by version ID leaves the child beneath it
+// readable.
 func TestS3_DirectoryMarker_VersionedDelete(t *testing.T) {
 	t.Parallel()
 	srv, _ := newS3TestServer(t)
@@ -156,11 +162,12 @@ func TestS3_DirectoryMarker_VersionedDelete(t *testing.T) {
 	assert.Equal(t, "a", w.Body.String())
 }
 
-// TestS3_DirectoryMarker_WritesNoFileToTheMirror asserts the invariant the whole
-// fix rests on, directly rather than through a symptom: a marker's PUT writes no
-// file to the afero mirror. Both the unversioned and versioned write paths are
-// covered, since each builds its own path from the key.
-func TestS3_DirectoryMarker_WritesNoFileToTheMirror(t *testing.T) {
+// TestS3_DirectoryMarker_BodyIsAFileOfItsOwn asserts the invariant the marker tests
+// rest on, directly rather than through a symptom: a marker's PUT writes exactly its
+// own body file, and a GET returns the body it was given. S3 treats a key ending in
+// "/" as an ordinary key, so a marker written with bytes keeps them. Both the
+// unversioned and versioned write paths are covered, since each writes a body.
+func TestS3_DirectoryMarker_BodyIsAFileOfItsOwn(t *testing.T) {
 	t.Parallel()
 
 	for _, versioned := range []bool{false, true} {
@@ -181,12 +188,15 @@ func TestS3_DirectoryMarker_WritesNoFileToTheMirror(t *testing.T) {
 					[]byte(`<VersioningConfiguration><Status>Enabled</Status></VersioningConfiguration>`), nil)
 			}
 
-			require.Equal(t, http.StatusOK,
-				s3Request(t, srv, http.MethodPut, "/"+bucket+"/dir/", []byte{}, nil).Code)
+			w := s3Request(t, srv, http.MethodPut, "/"+bucket+"/dir/", []byte("marker bytes"), nil)
+			require.Equal(t, http.StatusOK, w.Code)
 
-			// Walk from the root: a marker-only bucket need not have a directory
-			// node at all, and asserting on "/"+bucket would fail for the right
-			// reason in a confusing way.
+			want := []string{emulator.S3BodyPathForTest(bucket, "dir/")}
+			if versioned {
+				want = append(want, emulator.S3VersionBodyPathForTest(bucket, "dir/",
+					w.Header().Get("x-amz-version-id")))
+			}
+
 			var files []string
 			walkErr := afero.Walk(fs, "/", func(path string, info os.FileInfo, err error) error {
 				if err != nil {
@@ -198,16 +208,19 @@ func TestS3_DirectoryMarker_WritesNoFileToTheMirror(t *testing.T) {
 				return nil
 			})
 			require.NoError(t, walkErr)
-			assert.Empty(t, files,
-				"a directory marker has no body, so it must put no file in the mirror")
+			assert.ElementsMatch(t, want, files, "a marker's PUT writes its own body and nothing else")
+
+			got := s3Request(t, srv, http.MethodGet, "/"+bucket+"/dir/", nil, nil)
+			assert.Equal(t, http.StatusOK, got.Code)
+			assert.Equal(t, "marker bytes", got.Body.String())
 		})
 	}
 }
 
 // TestS3_DirectoryMarker_VersionedDeleteDoesNotStrandChildVersions pins the
-// versioned mirror's own instance of the collision. A marker's versioned path is
-// "<bucket>/.versions/<key>/<versionID>", which for key "dir/" normalizes to
-// ".../dir/<versionID>" — exactly the directory node holding the versions of a
+// versioned instance of the collision. A versioned path spliced from the key and
+// the version ID, "<bucket>/.versions/<key>/<versionID>", would for key "dir/" clean
+// to ".../dir/<versionID>" — exactly the directory node holding the versions of a
 // child key literally named "dir/<versionID>". The version ID is not secret: a
 // client reads it off the marker's PUT, so this sequence is reachable rather than
 // theoretical.
@@ -224,8 +237,8 @@ func TestS3_DirectoryMarker_VersionedDeleteDoesNotStrandChildVersions(t *testing
 	markerVersion := w.Header().Get("x-amz-version-id")
 	require.NotEmpty(t, markerVersion)
 
-	// A child key named after the marker's version ID. Legal S3, and its versioned
-	// mirror path is the directory the marker's version path names.
+	// A child key named after the marker's version ID. Legal S3, and a spliced
+	// versioned path for it would sit in the directory the marker's names.
 	child := "dir/" + markerVersion
 	cw := s3Request(t, srv, http.MethodPut, "/marker-vercollide/"+child, []byte("child"), nil)
 	require.Equal(t, http.StatusOK, cw.Code)
@@ -236,8 +249,8 @@ func TestS3_DirectoryMarker_VersionedDeleteDoesNotStrandChildVersions(t *testing
 		s3Request(t, srv, http.MethodDelete,
 			"/marker-vercollide/dir/?versionId="+markerVersion, nil, nil).Code)
 
-	// Reading the child by explicit version ID goes to the mirror path under the
-	// directory node the marker's delete named.
+	// Reading the child by explicit version ID reads the body a spliced path would
+	// have put under the directory node the marker's delete named.
 	got := s3Request(t, srv, http.MethodGet,
 		"/marker-vercollide/"+child+"?versionId="+childVersion, nil, nil)
 	assert.Equal(t, http.StatusOK, got.Code, "the child's version must survive")
@@ -252,11 +265,11 @@ func TestS3_DirectoryMarker_VersionedDeleteDoesNotStrandChildVersions(t *testing
 }
 
 // TestS3_DirectoryMarker_SiblingKeyIsNotClobbered pins the collision from the
-// other side. "dir" and "dir/" are two distinct S3 keys, but filepath.Clean maps
-// both to the same mirror path — so a marker that reaches the filesystem truncates
-// or deletes the body of the object one character away from it. Each step is a
-// separate operation on the marker; the object at "dir" must be unaffected by all
-// of them.
+// other side. "dir" and "dir/" are two distinct S3 keys that filepath.Clean maps to
+// one path, so a body stored at a path spliced from the key would let the marker
+// truncate or delete the body of the object one character away from it. Each step
+// is a separate operation on the marker; the object at "dir" must be unaffected by
+// all of them.
 func TestS3_DirectoryMarker_SiblingKeyIsNotClobbered(t *testing.T) {
 	t.Parallel()
 
@@ -287,7 +300,7 @@ func TestS3_DirectoryMarker_SiblingKeyIsNotClobbered(t *testing.T) {
 			act: func(t *testing.T, srv *emulator.Server) {
 				t.Helper()
 				// S3's DELETE is idempotent, so this is a 204 either way — the
-				// point is that it must not reach the mirror.
+				// point is that it must not remove the sibling's body.
 				assert.Equal(t, http.StatusNoContent,
 					s3Request(t, srv, http.MethodDelete, "/sibling/dir/", nil, nil).Code)
 			},
@@ -323,10 +336,9 @@ func TestS3_DirectoryMarker_SiblingKeyIsNotClobbered(t *testing.T) {
 	}
 }
 
-// TestS3_DirectoryMarker_Copy asserts CopyObject over marker keys. A marker has no
-// body in the mirror, so both directions had to be guarded independently: reading
-// one as a source used to fail on ReadFile, and writing one as a destination would
-// corrupt the directory node for the keys beneath it.
+// TestS3_DirectoryMarker_Copy asserts CopyObject over marker keys, in both
+// directions: a marker reads as a source and writes as a destination like any other
+// key, and neither touches the bodies of the keys beneath it.
 func TestS3_DirectoryMarker_Copy(t *testing.T) {
 	t.Parallel()
 
@@ -335,8 +347,8 @@ func TestS3_DirectoryMarker_Copy(t *testing.T) {
 		srcKey  string
 		dstKey  string
 		srcBody []byte
-		// wantBody is what a GET of the destination must return. A marker
-		// destination is an empty object regardless of the source.
+		// wantBody is what a GET of the destination must return: the source's
+		// bytes, since a marker key is an ordinary key to S3.
 		wantBody string
 	}{
 		{
@@ -358,7 +370,7 @@ func TestS3_DirectoryMarker_Copy(t *testing.T) {
 			srcKey:   "src.txt",
 			dstKey:   "dir2/",
 			srcBody:  []byte("content"),
-			wantBody: "",
+			wantBody: "content",
 		},
 	}
 
@@ -388,9 +400,10 @@ func TestS3_DirectoryMarker_Copy(t *testing.T) {
 			assert.Equal(t, "c", child.Body.String())
 
 			// And it is still deletable. This is the assertion that makes a bad
-			// destination write observable: writing a marker key into the mirror
-			// replaces the directory node dir2/child.txt lives in with a file, and
-			// the corruption only surfaces when something removes the child.
+			// destination write observable: a marker body written at a path spliced
+			// from its key would replace the directory node dir2/child.txt lives in
+			// with a file, and the corruption only surfaces when something removes
+			// the child.
 			assert.Equal(t, http.StatusNoContent,
 				s3Request(t, srv, http.MethodDelete, "/marker-copy/dir2/child.txt", nil, nil).Code)
 		})
