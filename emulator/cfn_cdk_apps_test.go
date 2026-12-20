@@ -24,9 +24,12 @@ import (
 //   - SnsApp: an SNS topic with an SQS subscription;
 //   - EcsApp: a Fargate service in its own VPC;
 //   - DdbApp: a provisioned table with read and write autoscaling;
-//   - UrlApp: a function with a function URL and an S3 notification.
+//   - UrlApp: a function with a function URL and an S3 notification;
+//   - NetworkApp, from CDK 2.1151.0 and aws-cdk-lib 2.279.0: an ec2.Vpc whose isolated subnets
+//     are on an ec2.NetworkAcl with three entries, two flow logs (to CloudWatch Logs and to S3),
+//     and an L1 DHCP option set associated with the VPC (#1735).
 //
-// The last one uses types substrate cannot deploy, and is pinned as refused, naming them.
+// UrlApp uses types substrate cannot deploy, and is pinned as refused, naming them.
 
 func cfnCDKApp(t *testing.T, name string) string {
 	t.Helper()
@@ -37,7 +40,7 @@ func cfnCDKApp(t *testing.T, name string) string {
 
 // TestCFN_OrdinaryCDKAppsDeployInStrictMode deploys and deletes each supported app over the wire.
 func TestCFN_OrdinaryCDKAppsDeployInStrictMode(t *testing.T) {
-	for _, app := range []string{"VpcApp", "LambdaApp", "ApiApp", "SnsApp", "EcsApp", "DdbApp"} {
+	for _, app := range []string{"VpcApp", "LambdaApp", "ApiApp", "SnsApp", "EcsApp", "DdbApp", "NetworkApp"} {
 		t.Run(app, func(t *testing.T) {
 			ts := emulator.StartTestServer(t)
 			ssmPutBootstrapVersion(t, ts)

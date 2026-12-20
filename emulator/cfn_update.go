@@ -114,6 +114,12 @@ var cfnResourceUpdaters = map[string]cfnUpdateFunc{
 	// Application Auto Scaling (#1661): both operations update in place.
 	"AWS::ApplicationAutoScaling::ScalableTarget": (*StackDeployer).updateApplicationAutoScalingScalableTarget,
 	"AWS::ApplicationAutoScaling::ScalingPolicy":  (*StackDeployer).updateApplicationAutoScalingScalingPolicy,
+	// A VPC's network controls (#1735): an entry's rule, and the three taggable types' Tags. The two
+	// association types have no updatable property.
+	"AWS::EC2::NetworkAclEntry": (*StackDeployer).updateEC2NetworkACLEntry,
+	"AWS::EC2::NetworkAcl":      (*StackDeployer).updateEC2Tags,
+	"AWS::EC2::DHCPOptions":     (*StackDeployer).updateEC2Tags,
+	"AWS::EC2::FlowLog":         (*StackDeployer).updateEC2Tags,
 }
 
 // cfnUpdateUnmodelled maps a type to why a change to one of its updatable properties cannot be

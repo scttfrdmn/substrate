@@ -197,6 +197,13 @@ var cfnResourceDeployers = map[string]cfnDeployFunc{
 	"AWS::ApplicationAutoScaling::ScalingPolicy":  (*StackDeployer).deployApplicationAutoScalingScalingPolicy,
 	// FIS experiment templates (#1619).
 	"AWS::FIS::ExperimentTemplate": (*StackDeployer).deployFISExperimentTemplate,
+	// A VPC's network controls (#1735).
+	"AWS::EC2::NetworkAcl":                  (*StackDeployer).deployEC2NetworkACL,
+	"AWS::EC2::NetworkAclEntry":             (*StackDeployer).deployEC2NetworkACLEntry,
+	"AWS::EC2::SubnetNetworkAclAssociation": (*StackDeployer).deployEC2SubnetNetworkACLAssociation,
+	"AWS::EC2::DHCPOptions":                 (*StackDeployer).deployEC2DHCPOptions,
+	"AWS::EC2::VPCDHCPOptionsAssociation":   (*StackDeployer).deployEC2VPCDHCPOptionsAssociation,
+	"AWS::EC2::FlowLog":                     (*StackDeployer).deployEC2FlowLog,
 }
 
 // cfnEmulatedType reports whether substrate's CloudFormation emulates a resource type.

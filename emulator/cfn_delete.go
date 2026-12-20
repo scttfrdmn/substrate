@@ -230,6 +230,12 @@ var cfnResourceDeleters = map[string]cfnDeleteRequestFunc{
 	},
 	"AWS::EC2::SecurityGroupIngress": sgRuleDeleter("RevokeSecurityGroupIngress"),
 	"AWS::EC2::SecurityGroupEgress":  sgRuleDeleter("RevokeSecurityGroupEgress"),
+	// A VPC's network controls (#1735). The two association types are in cfnSequencedDeleters: each
+	// reads where the subnet or VPC is before undoing what the resource did.
+	"AWS::EC2::NetworkAcl":      queryDeleter("ec2", "DeleteNetworkAcl", "NetworkAclId"),
+	"AWS::EC2::NetworkAclEntry": cfnNetworkACLEntryDeleter,
+	"AWS::EC2::DHCPOptions":     queryDeleter("ec2", "DeleteDhcpOptions", "DhcpOptionsId"),
+	"AWS::EC2::FlowLog":         cfnFlowLogDeleter,
 
 	// --- Load balancing -----------------------------------------------------
 	//
@@ -1075,7 +1081,13 @@ var cfnDeleteAbsentCodes = map[string]bool{
 	"InvalidAllocationID.NotFound": true,
 	// A SubnetRouteTableAssociation's disassociate when the association is already gone — its
 	// subnet deleted, or the association removed or replaced out of band (#1736).
-	"InvalidAssociationID.NotFound":     true,
+	"InvalidAssociationID.NotFound": true,
+	// The network controls' deletes (#1735): DeleteDhcpOptions, DeleteFlowLogs, DeleteNetworkAcl,
+	// and DeleteNetworkAclEntry on a rule or an ACL that is gone.
+	"InvalidDhcpOptionsID.NotFound":     true,
+	"InvalidFlowLogId.NotFound":         true,
+	"InvalidNetworkAclEntry.NotFound":   true,
+	"InvalidNetworkAclID.NotFound":      true,
 	"InvalidGroup.NotFound":             true,
 	"InvalidInstanceID.NotFound":        true,
 	"InvalidInternetGatewayID.NotFound": true,

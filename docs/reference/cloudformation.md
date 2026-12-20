@@ -565,6 +565,25 @@ A pre-step failure fails that resource: a delete dispatched after a failed detac
 would be refused anyway, and reporting the detach's own error names what went wrong.
 A profile declaring no roles dispatches only its own delete.
 
+### Deleting an association puts the default back
+
+`AWS::EC2::SubnetNetworkAclAssociation` and `AWS::EC2::VPCDHCPOptionsAssociation` have
+no delete operation of their own. A subnet is always associated with exactly one network
+ACL, so deleting its association moves the subnet back to its VPC's default ACL through
+`ReplaceNetworkAclAssociation`. Deleting a DHCP association associates the VPC with
+`default`, "no DHCP options", through `AssociateDhcpOptions`. Each type's registry
+schema grants its delete handler those calls.
+
+Each delete acts only while the subnet or VPC is still where the resource put it. Both
+schemas declare `"replacementStrategy": "delete_then_create"`, but substrate creates a
+replacement before it deletes the old resource, as it does for every type. So when an
+update replaces an association, the new one has already moved the subnet or VPC by the
+time the old one's delete runs, and that delete makes no call. A subnet or VPC that was
+re-associated out of band is left as it is too. A *failed* update that replaced an
+association rolls back with the subnet on the default ACL, or the VPC on `default`,
+rather than on what the previous template declares
+([#1770](https://github.com/scttfrdmn/substrate/issues/1770)).
+
 Coverage is stated rather than implied. Every resource type the deployer
 dispatches has a delete request, or is a state-only type whose stub record is
 removed (`AWS::CDK::Metadata` among them), or sweeps to a no-op reported as
@@ -717,6 +736,8 @@ a new ID, and the first stayed behind.
   | `AWS::IAM::Group` | `Attach`/`DetachGroupPolicy`, `Put`/`DeleteGroupPolicy` | `ManagedPolicyArns`, `Policies` |
   | `AWS::IAM::Policy` | `Put`/`Delete{Role,User,Group}Policy` | every property |
   | `AWS::IAM::ManagedPolicy` | `CreatePolicyVersion` or `SetDefaultPolicyVersion`, `Attach`/`Detach{Role,User,Group}Policy` | `PolicyDocument`; `Roles`, `Users`, `Groups` |
+  | `AWS::EC2::NetworkAclEntry` | `ReplaceNetworkAclEntry` | `Protocol`, `RuleAction`, `CidrBlock`, `Ipv6CidrBlock`, `PortRange`, `Icmp`; a changed `NetworkAclId`, `RuleNumber` or `Egress` is Replacement |
+  | `AWS::EC2::NetworkAcl`, `AWS::EC2::DHCPOptions`, `AWS::EC2::FlowLog` | `CreateTags`, then `DeleteTags` for a tag the template dropped | `Tags`; every other property is Replacement |
 
   The properties applied are the ones the type's create forwards, so a create and an
   update of one declaration agree; a property the create does not forward either — most
@@ -946,6 +967,8 @@ whose `Ref` is something else:
 | `AWS::WAFv2::WebACL` | `name\|id\|scope`, as the page's own example spells it |
 | `AWS::ApiGateway::UsagePlanKey` | `keyId:usagePlanId` |
 | `AWS::Route53::HostedZone` | the bare hosted zone **ID**, such as `Z23ABC4XYZL05B`, not the API's `/hostedzone/Z…` path form |
+| `AWS::EC2::NetworkAclEntry` | `{NetworkAclId}\|{RuleNumber}\|{Egress}`, such as `acl-…\|100\|false`; the page says only "the ID of the network ACL entry", so the form is substrate's own |
+| `AWS::EC2::VPCDHCPOptionsAssociation` | `{DhcpOptionsId}\|{VpcId}`; the page says only "the ID of the DHCP options association", and the registry schema's identifier is that pair, so the separator is substrate's own |
 
 A hosted zone's `Ref`, and its `Fn::GetAtt Id`, are the bare ID the CloudFormation page publishes ("`Ref` returns the
 hosted zone ID, such as `Z23ABC4XYZL05B`"), and its ARN is the `arn:aws:route53:::hostedzone/<id>` form the same page
@@ -1126,7 +1149,8 @@ documents:
 | `AWS::SSM::Parameter` | `Type` and `Value`, recorded at deploy time |
 | `AWS::ElasticLoadBalancing::LoadBalancer` | `DNSName`, recorded at deploy time from the classic create's own response; its four other published attributes answer empty — see [the classic type](/reference/elasticloadbalancing#the-classic-type) |
 | `AWS::EC2::SecurityGroup`, `AWS::EC2::VPC`, `AWS::EC2::Subnet`, `AWS::EC2::Instance`, `AWS::EC2::InternetGateway`, `AWS::EC2::RouteTable`, `AWS::EC2::NatGateway` | The ID attribute — `GroupId`, `VpcId`, `SubnetId`, `InstanceId`, `InternetGatewayId`, `RouteTableId`, `NatGatewayId` — which is the physical ID. These resolved to empty until #1545's sweep, so a standalone `AWS::EC2::SecurityGroupIngress` written `GroupId: !GetAtt SG.GroupId`, the form CDK emits, failed with `MissingParameter` |
-| `AWS::EC2::SecurityGroup`, `AWS::EC2::VPC`, `AWS::EC2::Subnet`, `AWS::EC2::Instance` | Read from EC2's record once the resource deploys and recorded as metadata: a group's `VpcId` (the default VPC's for a group declared without one); a VPC's `CidrBlock` and `DefaultSecurityGroup`; a subnet's `VpcId`, `CidrBlock`, `AvailabilityZone` and `AvailabilityZoneId`; an instance's `VpcId`, `PrivateIp`, `PrivateDnsName`, `PublicIp` and `PublicDnsName`. A VPC's network-ACL, IPv6 and encryption-control attributes, a subnet's `NetworkAclAssociationId`, `Ipv6CidrBlocks` and `OutpostArn`, and a NAT gateway's `EniId` answer empty ([#1591](https://github.com/scttfrdmn/substrate/issues/1591)) |
+| `AWS::EC2::NetworkAcl`, `AWS::EC2::NetworkAclEntry`, `AWS::EC2::SubnetNetworkAclAssociation`, `AWS::EC2::DHCPOptions`, `AWS::EC2::FlowLog` | `Id`, `Id`, `AssociationId`, `DhcpOptionsId` and `Id`, each the physical ID that `Ref` also returns ([#1735](https://github.com/scttfrdmn/substrate/issues/1735)). `AWS::EC2::VPCDHCPOptionsAssociation` publishes no attribute |
+| `AWS::EC2::SecurityGroup`, `AWS::EC2::VPC`, `AWS::EC2::Subnet`, `AWS::EC2::Instance` | Read from EC2's record once the resource deploys and recorded as metadata: a group's `VpcId` (the default VPC's for a group declared without one); a VPC's `CidrBlock`, `DefaultSecurityGroup` and `DefaultNetworkAcl`; a subnet's `VpcId`, `CidrBlock`, `AvailabilityZone`, `AvailabilityZoneId` and `NetworkAclAssociationId`; an instance's `VpcId`, `PrivateIp`, `PrivateDnsName`, `PublicIp` and `PublicDnsName`. A VPC's CIDR-association, IPv6 and encryption-control attributes, a subnet's `Ipv6CidrBlocks` and `OutpostArn`, and a NAT gateway's `EniId` are refused, naming the reason ([#1591](https://github.com/scttfrdmn/substrate/issues/1591)) |
 
 An S3 bucket's four domain names and an HTTP API's endpoint name **AWS's** hostnames
 rather than substrate's, unlike a queue's `Ref`: they are values a template hands to

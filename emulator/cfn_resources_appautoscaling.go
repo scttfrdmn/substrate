@@ -83,30 +83,6 @@ func cfnAASTargetBody(props map[string]interface{}, cctx *cfnContext, namespace,
 	return body
 }
 
-// cfnAASTagDiff returns the tags to add and the keys to remove to take a target from the previous
-// declaration's Tags to this one's.
-func cfnAASTagDiff(props map[string]interface{}, cctx *cfnContext) (map[string]string, []string) {
-	now := cfnTagMap(cfnResolveStructured(props["Tags"], cctx), cctx)
-	var before map[string]string
-	if cctx.priorProps != nil {
-		before = cfnTagMap(cfnResolveStructured(cctx.priorProps["Tags"], cctx), cctx)
-	}
-	add := map[string]string{}
-	for k, v := range now {
-		if old, ok := before[k]; !ok || old != v {
-			add[k] = v
-		}
-	}
-	var remove []string
-	for k := range before {
-		if _, ok := now[k]; !ok {
-			remove = append(remove, k)
-		}
-	}
-	sort.Strings(remove)
-	return add, remove
-}
-
 // cfnAASCall dispatches an Application Auto Scaling request and decodes its answer into out, which
 // may be nil.
 func (d *StackDeployer) cfnAASCall(ctx context.Context, operation string, body map[string]interface{}, out any, streamID string) (float64, error) {
@@ -214,7 +190,7 @@ func (d *StackDeployer) updateApplicationAutoScalingScalableTarget(
 		dr.Error = err.Error()
 		return dr, cost, nil //nolint:nilerr // A refused call is reported on the resource.
 	}
-	if add, remove := cfnAASTagDiff(props, cctx); prior.ARN != "" && (len(add) > 0 || len(remove) > 0) {
+	if add, remove := cfnTagDiff(props, cctx); prior.ARN != "" && (len(add) > 0 || len(remove) > 0) {
 		if len(add) > 0 {
 			c, err := d.cfnAASCall(ctx, "TagResource", map[string]interface{}{"ResourceARN": prior.ARN, "Tags": add}, nil, streamID)
 			cost += c
