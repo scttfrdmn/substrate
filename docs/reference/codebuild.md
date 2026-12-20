@@ -1,7 +1,7 @@
 # CodeBuild
 
 **Endpoint:** `codebuild.{region}.amazonaws.com`
-**Protocol:** JSON (`X-Amz-Target: CodeBuild_20161006.{Op}`)
+**Protocol:** JSON (`X-Amz-Target: CodeBuild_20161006.{Op}`), and [Smithy RPC v2 CBOR](/reference/concepts/routing#rpc-v2-cbor-for-the-json-plugins) at `/service/{Name}/operation/{Op}`, which aws-sdk-go-v2 prefers
 
 ## Supported operations
 

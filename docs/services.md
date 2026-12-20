@@ -64,9 +64,9 @@ shape, as AWS's own per-verb `es:ESHttp*` actions reflect.
 | 14 | [CloudFormation](/reference/cloudformation) | `cloudformation` | Query | 20 |
 | 15 | [CloudFront](/reference/cloudfront) | `cloudfront` | REST/XML | 17 |
 | 16 | [CloudTrail](/reference/cloudtrail) | `cloudtrail` | JSON | 8 |
-| 17 | [CodeBuild](/reference/codebuild) | `codebuild` | JSON | 7 |
-| 18 | [CodeDeploy](/reference/codedeploy) | `codedeploy` | JSON | 9 |
-| 19 | [CodePipeline](/reference/codepipeline) | `codepipeline` | JSON | 8 |
+| 17 | [CodeBuild](/reference/codebuild) | `codebuild` | CBOR / JSON | 7 |
+| 18 | [CodeDeploy](/reference/codedeploy) | `codedeploy` | CBOR / JSON | 9 |
+| 19 | [CodePipeline](/reference/codepipeline) | `codepipeline` | CBOR / JSON | 8 |
 | 20 | [Cognito Identity](/reference/cognito-identity) | `cognito-identity` | JSON | 8 |
 | 21 | [Cognito Identity Provider](/reference/cognito-idp) | `cognito-idp` | JSON | 34 |
 | 22 | [Config](/reference/config) | `config` | JSON | 25 |
@@ -84,7 +84,7 @@ shape, as AWS's own per-verb `es:ESHttp*` actions reflect.
 | 34 | [FIS](/reference/fis) | `fis` | REST/JSON | 17 |
 | 35 | [FSx](/reference/fsx) | `fsx` | JSON | 3 |
 | 36 | [Glue](/reference/glue) | `glue` | JSON | 33 |
-| 37 | [Health](/reference/health) | `health` | JSON | 4 |
+| 37 | [Health](/reference/health) | `health` | CBOR / JSON | 4 |
 | 38 | [IAM](/reference/iam) | `iam` | Query | 109 |
 | 39 | [Kinesis Data Streams](/reference/kinesis) | `kinesis` | JSON | 29 |
 | 40 | [KMS](/reference/kms) | `kms` | JSON | 25 |
@@ -106,7 +106,7 @@ shape, as AWS's own per-verb `es:ESHttp*` actions reflect.
 | 56 | [SageMaker](/reference/sagemaker) | `sagemaker` | JSON | 10 |
 | 57 | [EventBridge Scheduler](/reference/scheduler) | `scheduler` | REST/JSON | 12 |
 | 58 | [Secrets Manager](/reference/secretsmanager) | `secretsmanager` | JSON | 16 |
-| 59 | [Cloud Map](/reference/servicediscovery) | `servicediscovery` | JSON | 26 |
+| 59 | [Cloud Map](/reference/servicediscovery) | `servicediscovery` | CBOR / JSON | 26 |
 | 60 | [Service Quotas](/reference/servicequotas) | `servicequotas` | JSON | 9 |
 | 61 | [SES](/reference/ses) | `ses` | Query | 21 |
 | 62 | [SES v2](/reference/sesv2) | `sesv2` | REST/JSON | 5 |
@@ -116,7 +116,7 @@ shape, as AWS's own per-verb `es:ESHttp*` actions reflect.
 | 66 | [SSO / Identity Store](/reference/sso) | `sso` | JSON | 12 |
 | 67 | [Step Functions](/reference/states) | `states` | JSON | 18 |
 | 68 | [STS](/reference/sts) | `sts` | Query | 5 |
-| 69 | [Resource Groups Tagging](/reference/tagging) | `tagging` | JSON | 3 |
+| 69 | [Resource Groups Tagging](/reference/tagging) | `tagging` | CBOR / JSON | 3 |
 | 70 | [Timestream](/reference/timestream) | `timestream` | JSON | 12 |
 | 71 | [Transfer Family](/reference/transfer) | `transfer` | JSON | 12 |
 | 72 | [WAFv2](/reference/wafv2) | `wafv2` | JSON | 13 |

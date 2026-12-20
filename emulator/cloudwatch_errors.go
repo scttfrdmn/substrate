@@ -146,11 +146,13 @@ type serviceErrorModel struct {
 	Shapes map[string]modeledError
 }
 
-// serviceErrorShapes maps a service name to its modeled error shapes.
+// serviceErrorShapes maps a service name to its modeled error shapes, for a service whose
+// codes and shape names differ.
 //
-// Only CloudWatch is listed, because only CloudWatch answers more than one protocol
-// today (see multiProtocolServices). A single-protocol service needs no translation:
-// its plugin already raises the one spelling its one protocol uses.
+// Only CloudWatch is listed: its plugin raises the Query code, which for most of its shapes is
+// not the shape's name. A JSON plugin raises the shape's own name, so the services answered
+// through the RPC v2 CBOR bridge need only the spelling of each shape's message member, which
+// [wireErrorMessageMembers] holds, generated from their models.
 var serviceErrorShapes = map[string]serviceErrorModel{
 	"monitoring": {Namespace: cwErrorNamespace, Shapes: cloudWatchErrorShapes},
 }
@@ -170,6 +172,10 @@ var serviceErrorShapes = map[string]serviceErrorModel{
 // ThrottlingException, UnknownOperationException — and none of those is a shape in any
 // service's model, so there is nothing to translate them to. A client sees the code it
 // would have seen from the Query protocol, which is the honest answer.
+//
+// A bridged service's shape is its code, so it takes the fallback with one fact from its model:
+// the message member's spelling, which Cloud Map writes "Message" and Health "message". A CBOR
+// client reads a typed error's members by exact name, so the wrong case loses the message.
 func errorShapeFor(service, code string, status int) modeledError {
 	if model, ok := serviceErrorShapes[service]; ok {
 		if shape, ok := model.Shapes[code]; ok {
@@ -177,9 +183,13 @@ func errorShapeFor(service, code string, status int) modeledError {
 			return shape
 		}
 	}
+	member := "message"
+	if modeled, ok := wireErrorMessageMembers[service][code]; ok {
+		member = modeled
+	}
 	return modeledError{
 		Shape:         code,
-		MessageMember: "message",
+		MessageMember: member,
 		ServerFault:   status >= 500,
 		HTTPStatus:    status,
 	}

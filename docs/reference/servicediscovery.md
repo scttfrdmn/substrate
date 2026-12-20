@@ -1,7 +1,7 @@
 # Cloud Map
 
 **Endpoint:** `servicediscovery.{region}.amazonaws.com`, and `data-servicediscovery.{region}.amazonaws.com` for `DiscoverInstances`
-**Protocol:** JSON 1.1 (`X-Amz-Target: Route53AutoNaming_v20170314.{Op}`)
+**Protocol:** JSON 1.1 (`X-Amz-Target: Route53AutoNaming_v20170314.{Op}`), and [Smithy RPC v2 CBOR](/reference/concepts/routing#rpc-v2-cbor-for-the-json-plugins) at `/service/{Name}/operation/{Op}`, which aws-sdk-go-v2 prefers
 
 ## Supported operations
 
@@ -128,11 +128,12 @@ The Resource Groups Tagging API's `GetResources`, `TagResources` and `UntagResou
 namespaces and services, under the lock the plugin's own tag operations hold. A resource whose tags
 were all removed is still reported, as a previously tagged resource. An ARN naming another account's or Region's namespace or service is reported failed and changes nothing.
 
-## The CBOR protocol is not served
+## Both protocols are served
 
 The Cloud Map model lists `smithy-rpc-v2-cbor` ahead of `json`. botocore (boto3, the AWS CLI) sends
-JSON, and so does the Terraform AWS provider through aws-sdk-go-v2 servicediscovery v1.49, but
-v1.50 and later prefer CBOR, which this plugin does not answer yet
+JSON, and aws-sdk-go-v2 servicediscovery v1.50 and later, which the Terraform AWS provider bundles,
+sends CBOR. Both are answered, the CBOR one through the
+[RPC v2 bridge](/reference/concepts/routing#rpc-v2-cbor-for-the-json-plugins)
 ([#1733](https://github.com/scttfrdmn/substrate/issues/1733)).
 
 ## CloudFormation resource types

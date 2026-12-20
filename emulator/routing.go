@@ -202,7 +202,7 @@ var pluginRouting = map[string]PluginRouting{
 	},
 	"codebuild": {
 		Display:      "CodeBuild",
-		Protocol:     "JSON",
+		Protocol:     "CBOR / JSON",
 		TargetPrefix: "CodeBuild_20161006",
 		Hosts:        []string{"codebuild.us-east-1.amazonaws.com"},
 		SigningNames: []string{"codebuild"},
@@ -210,7 +210,7 @@ var pluginRouting = map[string]PluginRouting{
 	},
 	"codedeploy": {
 		Display:      "CodeDeploy",
-		Protocol:     "JSON",
+		Protocol:     "CBOR / JSON",
 		TargetPrefix: "CodeDeploy_20141006",
 		Hosts:        []string{"codedeploy.us-east-1.amazonaws.com"},
 		SigningNames: []string{"codedeploy"},
@@ -218,7 +218,7 @@ var pluginRouting = map[string]PluginRouting{
 	},
 	"codepipeline": {
 		Display:      "CodePipeline",
-		Protocol:     "JSON",
+		Protocol:     "CBOR / JSON",
 		TargetPrefix: "CodePipeline_20150709",
 		Hosts:        []string{"codepipeline.us-east-1.amazonaws.com"},
 		SigningNames: []string{"codepipeline"},
@@ -364,7 +364,7 @@ var pluginRouting = map[string]PluginRouting{
 	},
 	"health": {
 		Display:      "Health",
-		Protocol:     "JSON",
+		Protocol:     "CBOR / JSON",
 		TargetPrefix: "AWSHealth_20160804",
 		Hosts:        []string{"global.health.amazonaws.com", "health.us-east-1.amazonaws.com"},
 		SigningNames: []string{"health"},
@@ -574,13 +574,13 @@ var pluginRouting = map[string]PluginRouting{
 	},
 	"servicediscovery": {
 		Display:      "Cloud Map",
-		Protocol:     "JSON",
+		Protocol:     "CBOR / JSON",
 		TargetPrefix: "Route53AutoNaming_v20170314",
 		Hosts:        []string{"servicediscovery.us-east-1.amazonaws.com", "data-servicediscovery.us-east-1.amazonaws.com"},
 		SigningNames: []string{"servicediscovery"},
-		Why: "The model declares protocols ['smithy-rpc-v2-cbor', 'json']; botocore prefers json and the " +
-			"plugin speaks only json, so aws-sdk-go-v2 servicediscovery v1.50+, which prefers CBOR, is not " +
-			"served yet (#1733). DiscoverInstances carries the endpoint hostPrefix \"data-\".",
+		Why: "The model declares protocols ['smithy-rpc-v2-cbor', 'json']; botocore prefers json and " +
+			"aws-sdk-go-v2 servicediscovery v1.50+ prefers CBOR, which the plugin answers through the " +
+			"RPC v2 bridge (#1733). DiscoverInstances carries the endpoint hostPrefix \"data-\".",
 		Source: "botocore servicediscovery service-2.json",
 	},
 	"sesv2": {
@@ -649,7 +649,7 @@ var pluginRouting = map[string]PluginRouting{
 	},
 	"tagging": {
 		Display:      "Resource Groups Tagging",
-		Protocol:     "JSON",
+		Protocol:     "CBOR / JSON",
 		TargetPrefix: "ResourceGroupsTaggingAPI_20170126",
 		Hosts:        []string{"tagging.us-east-1.amazonaws.com"},
 		SigningNames: []string{"tagging"},

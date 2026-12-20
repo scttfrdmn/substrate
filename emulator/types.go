@@ -589,6 +589,10 @@ func (r *PluginRegistry) Register(p Plugin) {
 // (retries/standard.py, 500/502/503/504) and aws-sdk-go-v2 retry, so a client reports
 // the refusal at once instead of backing off. The envelope carrying it follows the
 // request's own protocol; see unclassifiedErrorProtocol.
+//
+// An RPC v2 CBOR request to a plugin that speaks JSON only is answered through the bridge in
+// rpcv2_json_bridge.go, here rather than in the server so a replay of the recorded CBOR request
+// takes the same path (#1733).
 func (r *PluginRegistry) RouteRequest(ctx *RequestContext, req *AWSRequest) (*AWSResponse, error) {
 	r.mu.RLock()
 	p, ok := r.plugins[req.Service]
@@ -599,6 +603,9 @@ func (r *PluginRegistry) RouteRequest(ctx *RequestContext, req *AWSRequest) (*AW
 			Message:    "service not emulated: " + req.Service,
 			HTTPStatus: 501,
 		}
+	}
+	if rpcv2Bridged(req) {
+		return routeRPCV2Bridged(p, ctx, req)
 	}
 	return p.HandleRequest(ctx, req)
 }

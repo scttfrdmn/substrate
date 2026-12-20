@@ -11,7 +11,22 @@ type pluginModel struct {
 	models []string
 	// unmodelled says why a plugin has no model; models is empty when it is set.
 	unmodelled string
+	// rpcv2 says how the plugin serves Smithy RPC v2 CBOR, and is empty exactly when none of its
+	// models declares smithy-rpc-v2-cbor among its protocols; render refuses any other pairing,
+	// so a botocore refresh that moves another service to CBOR stops at a decision rather than
+	// shipping a plugin its SDK can no longer reach.
+	rpcv2 string
 }
+
+// The values of [pluginModel.rpcv2].
+const (
+	// rpcv2Bridged is a plugin that speaks JSON only and answers RPC v2 CBOR through the
+	// emulator's generic bridge (emulator/rpcv2_json_bridge.go), which needs the output shapes
+	// render emits for it.
+	rpcv2Bridged = "bridged"
+	// rpcv2Native is a plugin that decodes and renders CBOR itself.
+	rpcv2Native = "native"
+)
 
 // pluginModels covers every routed plugin, in registry-name order. The botocore names are
 // the ones emulator/routing.go's Source column cites for each plugin.
@@ -32,9 +47,9 @@ var pluginModels = []pluginModel{
 	{plugin: "cloudformation", models: []string{"cloudformation"}},
 	{plugin: "cloudfront", models: []string{"cloudfront"}},
 	{plugin: "cloudtrail", models: []string{"cloudtrail"}},
-	{plugin: "codebuild", models: []string{"codebuild"}},
-	{plugin: "codedeploy", models: []string{"codedeploy"}},
-	{plugin: "codepipeline", models: []string{"codepipeline"}},
+	{plugin: "codebuild", models: []string{"codebuild"}, rpcv2: rpcv2Bridged},
+	{plugin: "codedeploy", models: []string{"codedeploy"}, rpcv2: rpcv2Bridged},
+	{plugin: "codepipeline", models: []string{"codepipeline"}, rpcv2: rpcv2Bridged},
 	{plugin: "cognito-identity", models: []string{"cognito-identity"}},
 	{plugin: "cognito-idp", models: []string{"cognito-idp"}},
 	{plugin: "config", models: []string{"config"}},
@@ -52,13 +67,13 @@ var pluginModels = []pluginModel{
 	{plugin: "fis", models: []string{"fis"}},
 	{plugin: "fsx", models: []string{"fsx"}},
 	{plugin: "glue", models: []string{"glue"}},
-	{plugin: "health", models: []string{"health"}},
+	{plugin: "health", models: []string{"health"}, rpcv2: rpcv2Bridged},
 	{plugin: "iam", models: []string{"iam"}},
 	{plugin: "kinesis", models: []string{"kinesis"}},
 	{plugin: "kms", models: []string{"kms"}},
 	{plugin: "lambda", models: []string{"lambda"}},
 	{plugin: "logs", models: []string{"logs"}},
-	{plugin: "monitoring", models: []string{"cloudwatch"}},
+	{plugin: "monitoring", models: []string{"cloudwatch"}, rpcv2: rpcv2Native},
 	{plugin: "msk", models: []string{"kafka"}},
 	{plugin: "omics", models: []string{"omics"}},
 	{plugin: "opensearch", unmodelled: "the plugin routes no operation names: it dispatches on an HTTP method and a path shape"},
@@ -74,7 +89,7 @@ var pluginModels = []pluginModel{
 	{plugin: "sagemaker", models: []string{"sagemaker"}},
 	{plugin: "scheduler", models: []string{"scheduler"}},
 	{plugin: "secretsmanager", models: []string{"secretsmanager"}},
-	{plugin: "servicediscovery", models: []string{"servicediscovery"}},
+	{plugin: "servicediscovery", models: []string{"servicediscovery"}, rpcv2: rpcv2Bridged},
 	{plugin: "servicequotas", models: []string{"service-quotas"}},
 	{plugin: "ses", models: []string{"ses"}},
 	{plugin: "sesv2", models: []string{"sesv2"}},
@@ -84,7 +99,7 @@ var pluginModels = []pluginModel{
 	{plugin: "sso", models: []string{"sso-admin"}},
 	{plugin: "states", models: []string{"stepfunctions"}},
 	{plugin: "sts", models: []string{"sts"}},
-	{plugin: "tagging", models: []string{"resourcegroupstaggingapi"}},
+	{plugin: "tagging", models: []string{"resourcegroupstaggingapi"}, rpcv2: rpcv2Bridged},
 	{plugin: "timestream", models: []string{"timestream-write", "timestream-query"}},
 	{plugin: "transfer", models: []string{"transfer"}},
 	{plugin: "wafv2", models: []string{"wafv2"}},

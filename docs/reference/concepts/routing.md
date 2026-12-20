@@ -115,6 +115,49 @@ have been caught here. Where a per-service section below states a target prefix,
 prefix is what the model declares; substrate also accepts the older spellings it used
 to document, so correcting one of them cannot break a caller.
 
+## RPC v2 CBOR for the JSON plugins
+
+Six service models declare `"protocols": ["smithy-rpc-v2-cbor", "json"]`, and their clients
+disagree about which to use: botocore (boto3, the AWS CLI) sends JSON 1.1 under an
+`X-Amz-Target`, and `aws-sdk-go-v2` sends Smithy RPC v2 CBOR from these module versions on,
+which the Terraform AWS provider bundles (#1733):
+
+| Plugin | Smithy service name in the path | `aws-sdk-go-v2` module, from |
+|---|---|---|
+| `servicediscovery` | `Route53AutoNaming_v20170314` | `service/servicediscovery` v1.50 |
+| `codebuild` | `CodeBuild_20161006` | `service/codebuild` v1.79 |
+| `codedeploy` | `CodeDeploy_20141006` | `service/codedeploy` v1.47 |
+| `codepipeline` | `CodePipeline_20150709` | `service/codepipeline` v1.57 |
+| `tagging` | `ResourceGroupsTaggingAPI_20170126` | `service/resourcegroupstaggingapi` v1.42 |
+| `health` | `AWSHealth_20160804` | `service/health` v1.50 |
+
+Substrate serves both. The plugins speak JSON 1.1, and a bridge in the plugin registry
+(`emulator/rpcv2_json_bridge.go`) stands between them and a CBOR client:
+
+- **Routing.** A CBOR request is `POST /service/{ServiceName}/operation/{Operation}`. The service
+  name is the Smithy service shape's name, which is also the JSON model's target prefix, so the
+  path segment is reduced exactly as an `X-Amz-Target` namespace is: `Amazon` stripped, the
+  `_v20170314` version suffix stripped, lowercased, aliased.
+- **The request.** The CBOR body is decoded and handed to the plugin as the JSON 1.1 request a
+  botocore client would have sent, with a timestamp as epoch seconds and a blob as base64. The
+  request the event log records is the CBOR one, so a replay goes through the bridge again.
+- **The response.** The plugin's JSON is converted against the operation's output shape,
+  generated from the vendored botocore model (`make wire-model`): a timestamp becomes tag 1, an
+  integer or long a CBOR integer, a double a `0xfb` double, a blob a byte string. Members follow
+  the model's order and map keys are sorted, so the bytes are a function of the plugin's answer.
+  A member the model does not declare is still written, after the modeled ones.
+- **A `smithy.api#Unit` output** (`UpdateInstanceCustomHealthStatus`, `DeleteApplication`,
+  `DeletePipeline`) answers no body and no `Content-Type`, with `Smithy-Protocol: rpc-v2-cbor`.
+- **Errors** follow the request: a CBOR caller gets a CBOR map of `__type` and the message, a JSON
+  caller the JSON envelope. The message member is spelled as the model spells it, `Message` for
+  Cloud Map and the tagging API and `message` for the rest, because a typed CBOR client reads it
+  by exact name. A body that is not one CBOR map is refused `SerializationException` at 400.
+
+CloudWatch serves CBOR itself rather than through the bridge; see
+[Protocols](/reference/monitoring#protocols). The generator refuses a model that declares
+`smithy-rpc-v2-cbor` without saying which of the two its plugin does, so a botocore refresh that
+moves another JSON service to CBOR stops for a decision instead of shipping the plugin unreachable.
+
 ## Operations whose SDK call adds a host prefix
 
 A few operations declare an endpoint `hostPrefix` in their service model, and the SDKs prepend it
@@ -144,7 +187,7 @@ else — not by which plugin the call reached, and not by who wrote it.
 
 | Protocol | Code | HTTP | Message |
 |---|---|---|---|
-| JSON, REST/JSON | `UnknownOperationException` | **404** | `The action <name> is not recognized.` |
+| JSON, CBOR / JSON, REST/JSON | `UnknownOperationException` | **404** | `The action <name> is not recognized.` |
 | Query, `ec2`, REST/XML | `InvalidAction` | 400 | `The action <name> is not valid for this endpoint.` |
 
 `<name>` is the operation name for a service that dispatches on one, and the HTTP verb

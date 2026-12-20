@@ -198,7 +198,8 @@ var serviceErrorProtocols = map[string]awsErrorProtocol{
 	"wafv2":      errProtoJSONRPC,
 
 	// Cloud Map: "protocols": ["smithy-rpc-v2-cbor", "json"], jsonVersion 1.1, target prefix
-	// Route53AutoNaming_v20170314. The plugin speaks the json protocol (#1733).
+	// Route53AutoNaming_v20170314. The plugin speaks the json protocol and answers CBOR through
+	// the RPC v2 bridge (#1733); see multiProtocolServices.
 	"servicediscovery": errProtoJSONRPC,
 
 	// Application Auto Scaling: "protocol": "json", jsonVersion 1.1, target prefix
@@ -243,6 +244,18 @@ var multiProtocolServices = map[string]bool{
 	// shape, and its clients disagree: aws-sdk-go-v2 sends CBOR, the AWS CLI and boto3
 	// send JSON 1.0, and a hand-rolled client sends a Query form. #785, #757.
 	"monitoring": true,
+
+	// The JSON plugins served through the RPC v2 CBOR bridge (rpcv2_json_bridge.go). Each model
+	// declares ["smithy-rpc-v2-cbor", "json"]: aws-sdk-go-v2 sends CBOR and botocore sends JSON
+	// 1.1 (#1733). TestRPCV2Bridge_ServesExactlyTheSixJSONPlugins pins that this set and the bridge's
+	// agree, since a bridged success answered in CBOR beside a refusal answered in JSON leaves
+	// the client unable to read the refusal.
+	"codebuild":        true,
+	"codedeploy":       true,
+	"codepipeline":     true,
+	"health":           true,
+	"servicediscovery": true,
+	"tagging":          true,
 }
 
 // errorProtocolFor returns the error protocol for a service. A service with no

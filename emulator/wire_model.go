@@ -122,3 +122,23 @@ type wireModelInfo struct {
 	// [requestView] chooses among by the request's wire format.
 	Protocols []string
 }
+
+// wireOutputShape is one shape a bridged operation's output reaches, as the RPC v2 CBOR bridge
+// reads it (rpcv2_json_bridge.go): enough to give each JSON value its CBOR type and each
+// structure its model's member order.
+type wireOutputShape struct {
+	// Kind is the shape's type.
+	Kind wireKind
+	// Members are a structure's members, in the model's order.
+	Members []wireOutputMember
+	// Member indexes wireOutputShapes for a list's element or a map's value.
+	Member int
+}
+
+// wireOutputMember is one member of a bridged output structure.
+type wireOutputMember struct {
+	// Name is the member's name, which keys it in both the JSON and the CBOR document.
+	Name string
+	// Shape indexes wireOutputShapes.
+	Shape int
+}

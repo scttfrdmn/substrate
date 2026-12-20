@@ -20,6 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - EC2: a launch mapping naming an AMI's own device overrides it, keeping the device's size, type, IOPS and encryption it leaves unset, as Terraform's `root_block_device` needs (#1738).
 - S3: bodies live under a hash of the exact key and version ID; versioned multipart uploads create versions; a write that fails leaves the key unchanged (#1755).
 - S3: CopyObject into a versioning-enabled bucket creates a version, answering `x-amz-version-id` and `x-amz-copy-source-version-id` (#1768).
+- Cloud Map, CodeBuild, CodeDeploy, CodePipeline, Tagging, Health: Smithy RPC v2 CBOR, which aws-sdk-go-v2 and the next Terraform provider prefer, is answered through a model-driven bridge, errors included (#1733).
 
 ### Security
 
