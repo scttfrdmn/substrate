@@ -330,15 +330,23 @@ func (a *AuthController) decide(reqCtx *RequestContext, req *AWSRequest, action 
 	}
 
 	// Service-specific keys that describe the request rather than any resource it names
-	// — currently iam:AWSServiceName (#747). Request-level for the same reason
+	// — iam:AWSServiceName (#747) and s3:VersionId (#1788). Request-level for the same reason
 	// requestTags is: the value is one reading of one request, so it is read once and
 	// merged under every resource below.
 	requestKeys := make(map[string]string, 1)
 	iamAuthzRequestContext(requestKeys, req)
+	s3AuthzRequestContext(requestKeys, req)
 
 	// The prefixes this service reports a resource's tags under, resolved once: it is a
 	// property of the service, not of any one resource.
 	tagPrefixes := authzResourceTagPrefixes(req.Service)
+
+	// Every action the request needs: the one serviceToAction named, and any S3 publishes
+	// alongside it (s3AlsoRequiredActions).
+	actions := []string{action}
+	if also, ok := s3AlsoRequiredActions[action]; ok && req.Service == "s3" {
+		actions = append(actions, also)
+	}
 
 	// Every resource the request names must be allowed. A request naming several —
 	// organizations:MoveAccount and ec2:RunInstances — is denied unless the caller's
@@ -387,41 +395,43 @@ func (a *AuthController) decide(reqCtx *RequestContext, req *AWSRequest, action 
 			}
 		}
 
-		result := Evaluate(docs, EvaluationRequest{
-			Principal:    reqCtx.Principal.ARN,
-			Action:       action,
-			Resource:     res.ARN,
-			Context:      condCtx,
-			MultiContext: multi,
-		})
-		if result.Decision != DecisionAllow {
-			return &AWSError{
-				Code: deniedCode,
-				Message: fmt.Sprintf("User: %s is not authorized to perform: %s on resource: %s",
-					reqCtx.Principal.ARN, action, res.ARN),
-				HTTPStatus: http.StatusForbidden,
-			}
-		}
-
-		if boundary != nil {
-			boundaryResult := Evaluate([]PolicyDocument{*boundary}, EvaluationRequest{
+		for _, act := range actions {
+			result := Evaluate(docs, EvaluationRequest{
 				Principal:    reqCtx.Principal.ARN,
-				Action:       action,
+				Action:       act,
 				Resource:     res.ARN,
 				Context:      condCtx,
-				MultiContext: requestMulti,
+				MultiContext: multi,
 			})
-			if boundaryResult.Decision != DecisionAllow {
+			if result.Decision != DecisionAllow {
 				return &AWSError{
 					Code: deniedCode,
-					Message: fmt.Sprintf("User: %s is not authorized to perform: %s (blocked by permission boundary)",
-						reqCtx.Principal.ARN, action),
+					Message: fmt.Sprintf("User: %s is not authorized to perform: %s on resource: %s",
+						reqCtx.Principal.ARN, act, res.ARN),
 					HTTPStatus: http.StatusForbidden,
 				}
 			}
-		}
-		if err := authzSessionPolicyCheck(reqCtx.Principal, action, res.ARN, condCtx, multi, deniedCode); err != nil {
-			return err
+
+			if boundary != nil {
+				boundaryResult := Evaluate([]PolicyDocument{*boundary}, EvaluationRequest{
+					Principal:    reqCtx.Principal.ARN,
+					Action:       act,
+					Resource:     res.ARN,
+					Context:      condCtx,
+					MultiContext: requestMulti,
+				})
+				if boundaryResult.Decision != DecisionAllow {
+					return &AWSError{
+						Code: deniedCode,
+						Message: fmt.Sprintf("User: %s is not authorized to perform: %s (blocked by permission boundary)",
+							reqCtx.Principal.ARN, act),
+						HTTPStatus: http.StatusForbidden,
+					}
+				}
+			}
+			if err := authzSessionPolicyCheck(reqCtx.Principal, act, res.ARN, condCtx, multi, deniedCode); err != nil {
+				return err
+			}
 		}
 	}
 
@@ -1024,11 +1034,20 @@ var operationActionOverrides = map[string]string{
 	"s3:CopyObject": "s3:PutObject",
 	// The object reads that have no action of their own: "To use HEAD, you must have the
 	// s3:GetObject permission" (API_HeadObject), and the Service Authorization Reference
-	// authorizes SelectObjectContent, GetObjectAttributes and GetObjectTorrent as s3:GetObject.
+	// authorizes SelectObjectContent as s3:GetObject.
 	"s3:HeadObject":          "s3:GetObject",
 	"s3:SelectObjectContent": "s3:GetObject",
-	"s3:GetObjectAttributes": "s3:GetObject",
-	"s3:GetObjectTorrent":    "s3:GetObject",
+}
+
+// s3AlsoRequiredActions maps an S3 action to the second action the request needs on the
+// same resource. GetObjectAttributes is the operation that needs two: "If you pass a version
+// ID in your request, you need both the s3:GetObjectVersion and s3:GetObjectVersionAttributes
+// permissions. If you do not pass a version ID in your request, you need the s3:GetObject and
+// s3:GetObjectAttributes permissions" (API_GetObjectAttributes). [AuthController.decide]
+// evaluates both, so a Deny of either refuses the request.
+var s3AlsoRequiredActions = map[string]string{
+	"s3:GetObjectAttributes":        "s3:GetObject",
+	"s3:GetObjectVersionAttributes": "s3:GetObjectVersion",
 }
 
 // s3VersionActions maps an S3 object operation to the action it authorizes as when the
@@ -1036,16 +1055,19 @@ var operationActionOverrides = map[string]string{
 // operation's plain action (#1788). Each pair is from the S3 User Guide's "Required permissions for
 // Amazon S3 API operations": s3:DeleteObjectVersion is "Required if you want to remove a
 // specific version of an object by specifying versionId in the request", and the same
-// sentence is written for GetObject, GetObjectAttributes, GetObjectAcl, PutObjectAcl and the
-// three tagging operations. HeadObject is from API_HeadObject: "You need the relevant read
-// object (or version) permission for this operation."
+// sentence is written for GetObject, GetObjectAcl, PutObjectAcl and the three tagging
+// operations. HeadObject is from API_HeadObject: "You need the relevant read object (or
+// version) permission for this operation." GetObjectAttributes names its version actions
+// on its own page (see s3AlsoRequiredActions), and the Service Authorization Reference
+// publishes s3:GetObjectVersionTorrent beside s3:GetObjectTorrent.
 //
 // Retention and legal hold have no version action, so a version-scoped request for either
 // authorizes as its plain action, which is why neither appears here.
 var s3VersionActions = map[string]string{
 	"s3:GetObject":           "s3:GetObjectVersion",
 	"s3:HeadObject":          "s3:GetObjectVersion",
-	"s3:GetObjectAttributes": "s3:GetObjectVersion",
+	"s3:GetObjectAttributes": "s3:GetObjectVersionAttributes",
+	"s3:GetObjectTorrent":    "s3:GetObjectVersionTorrent",
 	"s3:DeleteObject":        "s3:DeleteObjectVersion",
 	"s3:GetObjectAcl":        "s3:GetObjectVersionAcl",
 	"s3:PutObjectAcl":        "s3:PutObjectVersionAcl",

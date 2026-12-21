@@ -25,7 +25,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - IAM: a REST service's operation comes only from method and path; a decoy `Action` parameter or `X-Amz-Target` no longer names the action authorized while another runs (#1787).
 - Docs: an npm `overrides` entry builds the site with vite 6.4.6, clearing the six dev-server advisories VitePress 1.x's vite 5 range left open (#1762).
-- S3: a request naming `versionId` authorizes as the version action, such as `s3:DeleteObjectVersion`, and DeleteObjects is authorized per object (#1788).
+- S3: a request naming `versionId` authorizes as the version action and reports `s3:VersionId` to conditions; DeleteObjects is authorized per object (#1788).
 
 ### Compatibility
 
@@ -37,6 +37,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - S3: an embedder passing a disk-backed `Options["filesystem"]` gets a new layout, `/<bucket>/<sha256(key)>` and `/<bucket>/.versions/<sha256(key)>/<sha256(versionId)>` in lowercase hex; bodies written in the old layout are not read (#1755).
 - S3: a policy that allows only `s3:DeleteObject` or `s3:GetObject` must also allow `s3:DeleteObjectVersion` or `s3:GetObjectVersion` for calls naming `versionId`, including a `?versionId=` copy source. The same holds for `s3:GetObjectVersionAcl`, `s3:PutObjectVersionAcl` and the three `…VersionTagging` actions (#1788).
 - S3: `HeadObject` and `SelectObjectContent` authorize as `s3:GetObject`; replace a policy's `s3:HeadObject` with `s3:GetObject` (#1788).
+- S3: grant `s3:GetObjectAttributes` beside `s3:GetObject` for `GetObjectAttributes` (with `versionId`, `s3:GetObjectVersionAttributes` beside `s3:GetObjectVersion`), and `s3:GetObjectTorrent` or `s3:GetObjectVersionTorrent` for `GetObjectTorrent` (#1788).
 - S3: `DeleteObjects` is authorized per `<Object>` against `arn:aws:s3:::<bucket>/<key>`, so grant `s3:DeleteObject` on object ARNs, not only the bucket ARN. A refused key comes back as a per-key `AccessDenied` in a `200` (#1788).
 
 ## [v0.135.0] - 2026-12-20

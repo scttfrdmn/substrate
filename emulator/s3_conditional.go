@@ -26,19 +26,27 @@ const s3KeyLockStripes = 64
 // airtight for substrate's single-process topology, which is how tests use it, and
 // it would not hold across two emulator processes sharing one state backend. That
 // boundary is a property of the state layer, not of this lock.
+//
+// Unconditional writes hold it too: a failed write's undo restores the snapshot it
+// took, which would orphan a version another writer committed in between.
 type s3KeyMutex struct {
 	stripes [s3KeyLockStripes]sync.Mutex
 }
 
 // lock acquires the stripe guarding bucket/key and returns its unlock function.
 func (m *s3KeyMutex) lock(bucket, key string) func() {
+	mu := m.stripe(bucket, key)
+	mu.Lock()
+	return mu.Unlock
+}
+
+// stripe returns the mutex guarding bucket/key.
+func (m *s3KeyMutex) stripe(bucket, key string) *sync.Mutex {
 	h := fnv.New32a()
 	_, _ = h.Write([]byte(bucket))
 	_, _ = h.Write([]byte{'/'})
 	_, _ = h.Write([]byte(key))
-	mu := &m.stripes[h.Sum32()%s3KeyLockStripes]
-	mu.Lock()
-	return mu.Unlock
+	return &m.stripes[h.Sum32()%s3KeyLockStripes]
 }
 
 // s3PreconditionFailedMessage is the message S3 pairs with PreconditionFailed.

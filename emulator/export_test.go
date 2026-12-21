@@ -1515,6 +1515,17 @@ func S3VersionBodyPathForTest(bucket, key, versionID string) string {
 // [S3Plugin.ResetForRun] empties it on.
 func (p *S3Plugin) OwnsFilesystemForTest() bool { return p.ownsFS }
 
+// KeyLockHeldForTest reports whether some writer holds the per-key lock guarding
+// bucket/key. It probes with TryLock and releases the stripe if the probe took it.
+func (p *S3Plugin) KeyLockHeldForTest(bucket, key string) bool {
+	mu := p.keyLocks.stripe(bucket, key)
+	if mu.TryLock() {
+		mu.Unlock()
+		return false
+	}
+	return true
+}
+
 // ESMPollerCountForTest returns the number of event-source mappings [LambdaPlugin.RunDue]
 // polls: the enabled SQS mappings it has been told about and not yet told to forget.
 func (p *LambdaPlugin) ESMPollerCountForTest() int {

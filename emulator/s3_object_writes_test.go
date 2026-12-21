@@ -7,6 +7,8 @@ import (
 	"io/fs"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"sync/atomic"
 	"testing"
 
 	"github.com/spf13/afero"
@@ -115,13 +117,16 @@ func s3WriteSnapshot(t *testing.T, state emulator.StateManager, bodies afero.Fs,
 	t.Helper()
 	ctx := context.Background()
 	out := map[string]string{}
-	for _, prefix := range []string{"object:", "object_version:", "object_versions:"} {
-		keys, err := state.List(ctx, "s3", prefix+bucket+"/")
+	for _, scan := range []struct{ namespace, prefix string }{
+		{"s3", "object:"}, {"s3", "object_version:"}, {"s3", "object_versions:"}, {"s3", "object_acl:"},
+		{"s3-ctrl", "seeded-object-superseded:"},
+	} {
+		keys, err := state.List(ctx, scan.namespace, scan.prefix+bucket+"/")
 		require.NoError(t, err)
 		for _, k := range keys {
-			v, err := state.Get(ctx, "s3", k)
+			v, err := state.Get(ctx, scan.namespace, k)
 			require.NoError(t, err)
-			out["state "+k] = string(v)
+			out["state "+scan.namespace+" "+k] = string(v)
 		}
 	}
 	err := afero.Walk(bodies, "/"+bucket, func(path string, info fs.FileInfo, err error) error {
@@ -184,10 +189,12 @@ func TestS3Writes_FailedWriteLeavesTheKeyAsItWas(t *testing.T) {
 		}},
 	}
 
-	// Each step of [S3Plugin.storeObject], in the order it takes them.
+	// Each step of [S3Plugin.storeObject], in the order it takes them. A seedOnly step is
+	// reached only over a key a seed answers.
 	steps := []struct {
 		name          string
 		versionedOnly bool
+		seedOnly      bool
 		state         s3PrefixFaultState
 		fs            s3FaultFs
 	}{
@@ -203,6 +210,14 @@ func TestS3Writes_FailedWriteLeavesTheKeyAsItWas(t *testing.T) {
 			state: s3PrefixFaultState{prefix: "object:" + bucket + "/" + key, onGet: true}},
 		{name: "storing the current record",
 			state: s3PrefixFaultState{prefix: "object:" + bucket + "/" + key, onPut: true}},
+		{name: "reading the seed tombstones",
+			state: s3PrefixFaultState{prefix: "seeded-object-superseded:" + bucket + "/", onGet: true}},
+		{name: "storing the seed tombstone", seedOnly: true,
+			state: s3PrefixFaultState{prefix: "seeded-object-superseded:" + bucket + "/", onPut: true}},
+		{name: "reading the ACL",
+			state: s3PrefixFaultState{prefix: "object_acl:" + bucket + "/" + key, onGet: true}},
+		{name: "clearing the ACL",
+			state: s3PrefixFaultState{prefix: "object_acl:" + bucket + "/" + key, onDelete: true}},
 		{name: "writing the current body",
 			fs: s3FaultFs{only: emulator.S3BodyPathForTest(bucket, key), failOpenFile: true}},
 	}
@@ -213,13 +228,15 @@ func TestS3Writes_FailedWriteLeavesTheKeyAsItWas(t *testing.T) {
 				if step.versionedOnly && !versioned {
 					continue
 				}
-				for _, prior := range []bool{false, true} {
-					name := write.name + "/" + step.name
+				// What the key holds before the write: nothing, an object with an ACL the
+				// write clears, or a seed the write supersedes.
+				for _, prior := range []string{"absent", "object", "seed"} {
+					if step.seedOnly && prior != "seed" {
+						continue
+					}
+					name := write.name + "/" + step.name + "/" + prior
 					if versioned {
 						name += "/versioned"
-					}
-					if prior {
-						name += "/overwrite"
 					}
 					t.Run(name, func(t *testing.T) {
 						t.Parallel()
@@ -237,9 +254,13 @@ func TestS3Writes_FailedWriteLeavesTheKeyAsItWas(t *testing.T) {
 							s3EnableVersioningT(t, srv, bucket)
 						}
 						var old *httptest.ResponseRecorder
-						if prior {
-							old = s3Request(t, srv, http.MethodPut, "/"+bucket+"/"+key, []byte("old"), nil)
-							require.Equal(t, http.StatusOK, old.Code)
+						switch prior {
+						case "object":
+							old = s3Request(t, srv, http.MethodPut, "/"+bucket+"/"+key, []byte("old"),
+								map[string]string{"x-amz-acl": "bucket-owner-full-control"})
+							require.Equal(t, http.StatusOK, old.Code, "%s", old.Body.String())
+						case "seed":
+							seedS3Object(t, srv, map[string]any{"bucket": bucket, "key": key, "body": "seeded"})
 						}
 						send := write.prepare(t, srv)
 						before := s3WriteSnapshot(t, state.inner, bodies.Fs, bucket)
@@ -252,8 +273,13 @@ func TestS3Writes_FailedWriteLeavesTheKeyAsItWas(t *testing.T) {
 						assert.Equal(t, before, s3WriteSnapshot(t, state.inner, bodies.Fs, bucket),
 							"a failed write changes no record and no body")
 						got := s3Request(t, srv, http.MethodGet, "/"+bucket+"/"+key, nil, nil)
-						if !prior {
+						switch prior {
+						case "absent":
 							assert.Equal(t, http.StatusNotFound, got.Code)
+							return
+						case "seed":
+							require.Equal(t, http.StatusOK, got.Code)
+							assert.Equal(t, "seeded", got.Body.String(), "the seed still answers the key")
 							return
 						}
 						require.Equal(t, http.StatusOK, got.Code)
@@ -342,4 +368,144 @@ func TestS3Writes_UnreadableVersionListFailsTheWrite(t *testing.T) {
 	assert.Equal(t, http.StatusInternalServerError, w.Code, "%s", w.Body.String())
 	state.armed = false
 	requireS3Body(t, srv, "/"+bucket+"/k", "one")
+}
+
+// s3HookFs fails the first open for writing of the body at path with err, after running
+// hook, so a test can act while a write is part-way through.
+type s3HookFs struct {
+	afero.Fs
+	path  string
+	err   error
+	hook  func()
+	fired atomic.Bool
+}
+
+func (f *s3HookFs) OpenFile(name string, flag int, perm os.FileMode) (afero.File, error) {
+	if name == f.path && f.fired.CompareAndSwap(false, true) {
+		f.hook()
+		return nil, f.err
+	}
+	return f.Fs.OpenFile(name, flag, perm)
+}
+
+// TestS3Writes_FailedWriteDoesNotUndoAConcurrentWrite fails a versioned PutObject's last
+// step while a second PutObject to the same key is in flight, and requires the second to
+// be current and listed afterwards. The first write's undo restores the records it read
+// before writing, so the second must not commit until that undo is done: the key's lock
+// is held across the first write.
+func TestS3Writes_FailedWriteDoesNotUndoAConcurrentWrite(t *testing.T) {
+	t.Parallel()
+	const bucket, key = "wrace", "k"
+	bodies := &s3HookFs{Fs: afero.NewMemMapFs(), path: emulator.S3BodyPathForTest(bucket, key),
+		err: errors.New("injected fault")}
+	state := emulator.NewMemoryStateManager()
+	srv, s3p := newS3TestServerWithPlugin(t, state, bodies)
+	putBucket(t, srv, bucket)
+	s3EnableVersioningT(t, srv, bucket)
+	bodies.fired.Store(true)
+	first := s3Request(t, srv, http.MethodPut, "/"+bucket+"/"+key, []byte("first"), nil)
+	require.Equal(t, http.StatusOK, first.Code, "%s", first.Body.String())
+	v0 := first.Header().Get("x-amz-version-id")
+
+	var held bool
+	second := make(chan *httptest.ResponseRecorder, 1)
+	bodies.hook = func() {
+		held = s3p.KeyLockHeldForTest(bucket, key)
+		go func() {
+			second <- s3Request(t, srv, http.MethodPut, "/"+bucket+"/"+key, []byte("second"), nil)
+		}()
+	}
+	bodies.fired.Store(false)
+	failed := s3Request(t, srv, http.MethodPut, "/"+bucket+"/"+key, []byte("failed"), nil)
+	require.Equal(t, http.StatusInternalServerError, failed.Code, "%s", failed.Body.String())
+	assert.True(t, held, "the failed write holds the key's lock while it writes and undoes")
+
+	w := <-second
+	require.Equal(t, http.StatusOK, w.Code, "%s", w.Body.String())
+	v2 := w.Header().Get("x-amz-version-id")
+
+	get := s3Request(t, srv, http.MethodGet, "/"+bucket+"/"+key, nil, nil)
+	require.Equal(t, http.StatusOK, get.Code)
+	assert.Equal(t, "second", get.Body.String())
+	assert.Equal(t, v2, get.Header().Get("x-amz-version-id"))
+
+	var listed struct {
+		Versions []struct {
+			VersionID string `xml:"VersionId"`
+		} `xml:"Version"`
+	}
+	lw := s3Request(t, srv, http.MethodGet, "/"+bucket+"?versions", nil, nil)
+	require.Equal(t, http.StatusOK, lw.Code)
+	require.NoError(t, xml.Unmarshal(lw.Body.Bytes(), &listed))
+	ids := make([]string, 0, len(listed.Versions))
+	for _, v := range listed.Versions {
+		ids = append(ids, v.VersionID)
+	}
+	assert.Equal(t, []string{v2, v0}, ids, "the second write is listed, newest first")
+	records, err := state.List(context.Background(), "s3", "object_version:"+bucket+"/"+key+"/")
+	require.NoError(t, err)
+	assert.Len(t, records, 2, "no version record is left unlisted")
+}
+
+// TestS3Writes_CopyWithoutAMintHasAVersion calls CopyObject into a versioned bucket with no
+// request context and with one carrying no ID mint, as an in-process caller can, and
+// requires each copy to get a version ID from the plugin's counter.
+func TestS3Writes_CopyWithoutAMintHasAVersion(t *testing.T) {
+	t.Parallel()
+	const bucket = "wcopy-nomint"
+	srv, s3p := newS3TestServerWithPlugin(t, emulator.NewMemoryStateManager(), afero.NewMemMapFs())
+	putBucket(t, srv, bucket)
+	s3EnableVersioningT(t, srv, bucket)
+	require.Equal(t, http.StatusOK, s3Request(t, srv, http.MethodPut, "/"+bucket+"/src", []byte("src"), nil).Code)
+
+	for _, tc := range []struct {
+		name, dst string
+		reqCtx    *emulator.RequestContext
+	}{
+		{"no request context", "dst-nil", nil},
+		{"no mint", "dst-nomint", &emulator.RequestContext{AccountID: "123456789012", Region: "us-east-1"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			resp, err := s3p.HandleRequest(tc.reqCtx, &emulator.AWSRequest{
+				Service: "s3", Operation: "CopyObject", Path: "/" + bucket + "/" + tc.dst,
+				Headers: map[string]string{"x-amz-copy-source": "/" + bucket + "/src"},
+				Params:  map[string]string{},
+			})
+			require.NoError(t, err)
+			require.Equal(t, http.StatusOK, resp.StatusCode, "%s", resp.Body)
+			assert.Regexp(t, `^v\d+-\d+$`, resp.Headers["x-amz-version-id"])
+		})
+	}
+}
+
+// TestS3Writes_FailedACLWriteKeepsTheOldObject fails storing a PutObject's ACL over an object
+// readable by everyone, and requires the old body to stay current with its old ACL, rather than
+// the new body answering under the grant the write meant to replace.
+func TestS3Writes_FailedACLWriteKeepsTheOldObject(t *testing.T) {
+	t.Parallel()
+	const bucket, key = "wfault-acl", "k"
+	faultErr := errors.New("injected fault")
+	state := s3PrefixFaultState{inner: emulator.NewMemoryStateManager(), err: faultErr,
+		prefix: "object_acl:" + bucket + "/" + key, onPut: true}
+	bodies := afero.NewMemMapFs()
+	srv := newS3TestServerWithFaultFS(t, &state, bodies)
+	require.Equal(t, http.StatusOK, s3Request(t, srv, http.MethodPut, "/"+bucket, nil,
+		map[string]string{"x-amz-object-ownership": "ObjectWriter"}).Code)
+	old := s3Request(t, srv, http.MethodPut, "/"+bucket+"/"+key, []byte("old"), map[string]string{"x-amz-acl": "public-read"})
+	require.Equal(t, http.StatusOK, old.Code, "%s", old.Body.String())
+	before := s3WriteSnapshot(t, state.inner, bodies, bucket)
+
+	state.armed = true
+	w := s3Request(t, srv, http.MethodPut, "/"+bucket+"/"+key, []byte("new"), map[string]string{"x-amz-acl": "authenticated-read"})
+	state.armed = false
+	require.Equal(t, http.StatusInternalServerError, w.Code, "%s", w.Body.String())
+	assert.Equal(t, before, s3WriteSnapshot(t, state.inner, bodies, bucket))
+
+	got := s3Request(t, srv, http.MethodGet, "/"+bucket+"/"+key, nil, nil)
+	require.Equal(t, http.StatusOK, got.Code)
+	assert.Equal(t, "old", got.Body.String())
+	acl := s3Request(t, srv, http.MethodGet, "/"+bucket+"/"+key+"?acl", nil, nil)
+	require.Equal(t, http.StatusOK, acl.Code)
+	assert.Contains(t, acl.Body.String(), "http://acs.amazonaws.com/groups/global/AllUsers")
+	assert.NotContains(t, acl.Body.String(), "http://acs.amazonaws.com/groups/global/AuthenticatedUsers")
 }

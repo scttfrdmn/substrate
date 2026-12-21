@@ -51,7 +51,7 @@ type S3Plugin struct {
 	fs         afero.Fs
 	registry   *PluginRegistry // nil = notifications disabled
 	versionSeq int64           // monotonic counter for unique version IDs
-	keyLocks   s3KeyMutex      // serializes conditional writes per object key
+	keyLocks   s3KeyMutex      // serializes writes per object key
 
 	// ownsFS records whether fs is the in-memory filesystem this plugin created
 	// rather than one the caller injected. Only a filesystem the plugin owns is
@@ -1111,11 +1111,12 @@ func (p *S3Plugin) putObject(reqCtx *RequestContext, req *AWSRequest, bucket, ke
 
 	// Conditional writes must not race: the existence check and the write below have
 	// to be one atomic step, or N concurrent If-None-Match: * PUTs would all
-	// observe the key as absent and all succeed. See [s3KeyMutex].
+	// observe the key as absent and all succeed. See [s3KeyMutex]. Every write holds
+	// the lock, conditional or not, because a failed one undoes itself from values it
+	// read first ([S3Plugin.storeObject]).
+	unlock := p.keyLocks.lock(bucket, key)
+	defer unlock()
 	if cond := readConditionalHeaders(req.Headers); cond.any() {
-		unlock := p.keyLocks.lock(bucket, key)
-		defer unlock()
-
 		current, condErr := p.loadCurrentObject(ctx, bucket, key)
 		if condErr != nil {
 			return nil, condErr
@@ -1194,18 +1195,11 @@ func (p *S3Plugin) putObject(reqCtx *RequestContext, req *AWSRequest, bucket, ke
 		versionID = fmt.Sprintf("v%d-%d", p.tc.Now().UnixNano(), atomic.AddInt64(&p.versionSeq, 1))
 		respHeaders["x-amz-version-id"] = versionID
 	}
-	if err := p.storeObject(ctx, bucket, key, versionID, &obj, body); err != nil {
-		return nil, fmt.Errorf("s3 putObject: %w", err)
-	}
-	if err := p.supersedeSeededObject(ctx, bucket, key); err != nil {
-		return nil, err
-	}
-
 	// A PUT replaces the whole object, its ACL included, so an overwrite that names no
 	// ACL resets one a previous PutObjectAcl had set rather than inheriting it. See
 	// [S3Plugin.s3StoreObjectACL], where the reasoning and the citation are.
-	if err := p.s3StoreObjectACL(ctx, bucket, key, objectACL); err != nil {
-		return nil, err
+	if err := p.storeObject(ctx, bucket, key, versionID, &obj, body, objectACL); err != nil {
+		return nil, fmt.Errorf("s3 putObject: %w", err)
 	}
 
 	p.fireNotifications(reqCtx, bucket, key, "s3:ObjectCreated:Put", obj.Size, etag)
@@ -1395,6 +1389,11 @@ func (p *S3Plugin) deleteObject(reqCtx *RequestContext, req *AWSRequest, bucket,
 	if bucketData == nil {
 		return s3ErrorResponse("NoSuchBucket", "The specified bucket does not exist.", http.StatusNotFound), nil
 	}
+
+	// A delete holds the key's lock as every write does, so it cannot land between a
+	// failed write's reads and its undo ([S3Plugin.storeObject]) and be lost to it.
+	unlock := p.keyLocks.lock(bucket, key)
+	defer unlock()
 
 	versioningStatus := p.getBucketVersioningStatus(ctx, bucket)
 	versionID := req.Params["versionId"]
@@ -1644,10 +1643,10 @@ func (p *S3Plugin) copyObject(reqCtx *RequestContext, req *AWSRequest, dstBucket
 		return s3PreconditionFailedResponse(), nil
 	}
 
+	// Every copy holds the destination's lock, for the reasons PutObject's comment gives.
+	unlock := p.keyLocks.lock(dstBucket, dstKey)
+	defer unlock()
 	if cond := readConditionalHeaders(req.Headers); cond.any() {
-		unlock := p.keyLocks.lock(dstBucket, dstKey)
-		defer unlock()
-
 		current, condErr := p.loadCurrentObject(ctx, dstBucket, dstKey)
 		if condErr != nil {
 			return nil, condErr
@@ -1711,17 +1710,10 @@ func (p *S3Plugin) copyObject(reqCtx *RequestContext, req *AWSRequest, dstBucket
 	// stream, for the reason on [S3Plugin.newVersionID].
 	dstVersionID := ""
 	if p.getBucketVersioningStatus(ctx, dstBucket) == "Enabled" {
-		dstVersionID = p.newVersionID(reqCtx.IDs)
+		dstVersionID = p.newVersionID(reqCtx)
 	}
-	if err := p.storeObject(ctx, dstBucket, dstKey, dstVersionID, &dstObj, srcBody); err != nil {
+	if err := p.storeObject(ctx, dstBucket, dstKey, dstVersionID, &dstObj, srcBody, dstACL); err != nil {
 		return nil, fmt.Errorf("s3 copyObject: %w", err)
-	}
-	if err := p.supersedeSeededObject(ctx, dstBucket, dstKey); err != nil {
-		return nil, err
-	}
-
-	if err := p.s3StoreObjectACL(ctx, dstBucket, dstKey, dstACL); err != nil {
-		return nil, err
 	}
 
 	type copyObjectResult struct {
@@ -2556,10 +2548,10 @@ func (p *S3Plugin) completeMultipartUpload(reqCtx *RequestContext, req *AWSReque
 	//
 	// Checked after the parts list, so a malformed request is reported as malformed
 	// rather than as a lost race, and held under the key lock through the write below.
+	// Every Complete holds the lock, for the reasons PutObject's comment gives.
+	unlock := p.keyLocks.lock(bucket, key)
+	defer unlock()
 	if cond := readConditionalHeaders(req.Headers); cond.any() {
-		unlock := p.keyLocks.lock(bucket, key)
-		defer unlock()
-
 		current, condErr := p.loadCurrentObject(ctx, bucket, key)
 		if condErr != nil {
 			return nil, condErr
@@ -2661,22 +2653,15 @@ func (p *S3Plugin) completeMultipartUpload(reqCtx *RequestContext, req *AWSReque
 	// the bucket has versioning turned on" (API_CompleteMultipartUpload).
 	versionID := ""
 	if p.getBucketVersioningStatus(ctx, bucket) == "Enabled" {
-		versionID = p.newVersionID(reqCtx.IDs)
+		versionID = p.newVersionID(reqCtx)
 	}
-	if err := p.storeObject(ctx, bucket, key, versionID, &obj, combined); err != nil {
-		return nil, fmt.Errorf("s3 completeMultipartUpload: %w", err)
-	}
-	if err := p.supersedeSeededObject(ctx, bucket, key); err != nil {
-		return nil, err
-	}
-
 	// The ACL crosses from the upload the same way the metadata families do, and for
 	// the same reason: this request carries no ACL header to read. Storing it here
 	// rather than at create keeps the invariant every other write path has — an
 	// object_acl: entry exists only for an object that exists — and a nil clears any
 	// ACL a previous object at this key had, since Complete replaces it wholesale.
-	if err := p.s3StoreObjectACL(ctx, bucket, key, upload.ACL); err != nil {
-		return nil, err
+	if err := p.storeObject(ctx, bucket, key, versionID, &obj, combined, upload.ACL); err != nil {
+		return nil, fmt.Errorf("s3 completeMultipartUpload: %w", err)
 	}
 
 	// Clean up multipart state.

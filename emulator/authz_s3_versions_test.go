@@ -83,10 +83,6 @@ func TestS3Authz_ObjectReadsWithoutAnActionOfTheirOwn(t *testing.T) {
 		{op: "HeadObject", method: http.MethodHead, action: "s3:GetObject"},
 		{op: "SelectObjectContent", method: http.MethodPost, action: "s3:GetObject",
 			params: map[string]string{"select": "", "select-type": "2"}},
-		{op: "GetObjectAttributes", method: http.MethodGet, action: "s3:GetObject",
-			params: map[string]string{"attributes": ""}},
-		{op: "GetObjectAttributes", method: http.MethodGet, action: "s3:GetObjectVersion",
-			params: map[string]string{"attributes": "", "versionId": "v1"}},
 		{op: "GetObjectRetention", method: http.MethodGet, action: "s3:GetObjectRetention",
 			params: map[string]string{"retention": "", "versionId": "v1"}},
 	}
@@ -99,6 +95,90 @@ func TestS3Authz_ObjectReadsWithoutAnActionOfTheirOwn(t *testing.T) {
 			requireS3Denied(t, s3AuthzCheck(t, "named", s3AuthzPolicy([]string{"s3:" + tc.op + "Version"}), req), tc.action)
 		})
 	}
+}
+
+// TestS3Authz_GetObjectAttributesNeedsBothActions requires GetObjectAttributes to be allowed
+// both of the actions its page names, s3:GetObject and s3:GetObjectAttributes, or with a version
+// s3:GetObjectVersion and s3:GetObjectVersionAttributes, so a Deny of either refuses it; and
+// GetObjectTorrent to authorize as s3:GetObjectTorrent, or s3:GetObjectVersionTorrent.
+func TestS3Authz_GetObjectAttributesNeedsBothActions(t *testing.T) {
+	t.Parallel()
+	req := func(op, sub, versionID string) *emulator.AWSRequest {
+		params := map[string]string{sub: ""}
+		if versionID != "" {
+			params["versionId"] = versionID
+		}
+		return &emulator.AWSRequest{Service: "s3", Operation: op, HTTPMethod: http.MethodGet,
+			Path: "/b/k", Params: params, Headers: map[string]string{}}
+	}
+	cases := []struct {
+		name    string
+		req     *emulator.AWSRequest
+		allow   []string
+		deny    string
+		missing string // the action named in the refusal; "" when allowed
+	}{
+		{name: "attributes: both allowed", req: req("GetObjectAttributes", "attributes", ""),
+			allow: []string{"s3:GetObject", "s3:GetObjectAttributes"}},
+		{name: "attributes: GetObject alone", req: req("GetObjectAttributes", "attributes", ""),
+			allow: []string{"s3:GetObject"}, missing: "s3:GetObjectAttributes"},
+		{name: "attributes: GetObjectAttributes alone", req: req("GetObjectAttributes", "attributes", ""),
+			allow: []string{"s3:GetObjectAttributes"}, missing: "s3:GetObject on resource"},
+		{name: "attributes: a Deny of GetObjectAttributes", req: req("GetObjectAttributes", "attributes", ""),
+			allow: []string{"s3:GetObject", "s3:GetObjectAttributes"}, deny: "s3:GetObjectAttributes",
+			missing: "s3:GetObjectAttributes"},
+		{name: "attributes by version: both allowed", req: req("GetObjectAttributes", "attributes", "v1"),
+			allow: []string{"s3:GetObjectVersion", "s3:GetObjectVersionAttributes"}},
+		{name: "attributes by version: the plain actions", req: req("GetObjectAttributes", "attributes", "v1"),
+			allow: []string{"s3:GetObject", "s3:GetObjectAttributes"}, missing: "s3:GetObjectVersionAttributes"},
+		{name: "attributes by version: GetObjectVersionAttributes alone", req: req("GetObjectAttributes", "attributes", "v1"),
+			allow: []string{"s3:GetObjectVersionAttributes"}, missing: "s3:GetObjectVersion on resource"},
+		{name: "torrent", req: req("GetObjectTorrent", "torrent", ""), allow: []string{"s3:GetObjectTorrent"}},
+		{name: "torrent: GetObject is not enough", req: req("GetObjectTorrent", "torrent", ""),
+			allow: []string{"s3:GetObject"}, missing: "s3:GetObjectTorrent"},
+		{name: "torrent by version", req: req("GetObjectTorrent", "torrent", "v1"),
+			allow: []string{"s3:GetObjectTorrent"}, missing: "s3:GetObjectVersionTorrent"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			doc := s3AuthzPolicy(tc.allow)
+			if tc.deny != "" {
+				doc = s3AuthzPolicy(tc.allow, emulator.PolicyStatement{
+					Effect: "Deny", Action: emulator.StringOrSlice{tc.deny}, Resource: emulator.StringOrSlice{"*"},
+				})
+			}
+			err := s3AuthzCheck(t, "reader", doc, tc.req)
+			if tc.missing == "" {
+				assert.NoError(t, err)
+				return
+			}
+			requireS3Denied(t, err, tc.missing)
+		})
+	}
+}
+
+// TestS3Authz_VersionIDCondition requires s3:VersionId to carry the version a request names, so a
+// Deny of s3:DeleteObjectVersion conditioned on one version refuses that version and no other.
+func TestS3Authz_VersionIDCondition(t *testing.T) {
+	t.Parallel()
+	doc := s3AuthzPolicy([]string{"s3:DeleteObject", "s3:DeleteObjectVersion"}, emulator.PolicyStatement{
+		Effect: "Deny", Action: emulator.StringOrSlice{"s3:DeleteObjectVersion"}, Resource: emulator.StringOrSlice{"*"},
+		Condition: map[string]map[string]emulator.StringOrSlice{
+			"StringEquals": {"s3:VersionId": {"v1"}},
+		},
+	})
+	req := func(versionID string) *emulator.AWSRequest {
+		params := map[string]string{}
+		if versionID != "" {
+			params["versionId"] = versionID
+		}
+		return &emulator.AWSRequest{Service: "s3", Operation: "DeleteObject", HTTPMethod: http.MethodDelete,
+			Path: "/b/k", Params: params, Headers: map[string]string{}}
+	}
+	requireS3Denied(t, s3AuthzCheck(t, "pinned", doc, req("v1")), "s3:DeleteObjectVersion")
+	assert.NoError(t, s3AuthzCheck(t, "pinned", doc, req("v2")))
+	assert.NoError(t, s3AuthzCheck(t, "pinned", doc, req("")))
 }
 
 // TestS3Authz_DeleteObjectsIsDecidedPerObject requires a DeleteObjects request to be authorized
@@ -242,4 +322,84 @@ func TestS3Authz_VersionGuardHoldsOverTheWire(t *testing.T) {
 	assert.NotContains(t, body, "<Error>")
 	status, _, _ = call(setup, http.MethodGet, versionPath, nil, nil)
 	assert.Equal(t, http.StatusNotFound, status, "the version is gone")
+}
+
+// TestS3Authz_VersionIDConditionReachesEachDeleteObjectsEntry runs a Deny conditioned on
+// s3:VersionId through the server: a DeleteObjects batch naming two versions has the pinned one
+// refused and the other deleted.
+func TestS3Authz_VersionIDConditionReachesEachDeleteObjectsEntry(t *testing.T) {
+	t.Parallel()
+	ts := emulator.StartTestServer(t)
+	const setup = "AKIAIOSFODNN7EXAMPLE"
+	const bucket = "/version-pin"
+	status, _, body := s3AsCall(t, ts, http.MethodPut, bucket, setup, nil, nil)
+	require.Equal(t, http.StatusOK, status, body)
+	status, _, body = s3AsCall(t, ts, http.MethodPut, bucket+"?versioning", setup, []byte(
+		`<VersioningConfiguration><Status>Enabled</Status></VersioningConfiguration>`), nil)
+	require.Equal(t, http.StatusOK, status, body)
+	put := func(content string) string {
+		status, hdr, body := s3AsCall(t, ts, http.MethodPut, bucket+"/k", setup, []byte(content), nil)
+		require.Equal(t, http.StatusOK, status, body)
+		return hdr.Get("x-amz-version-id")
+	}
+	pinned, other := put("one"), put("two")
+
+	key := tsAdminSession(t, ts, url.Values{"Policy": {`{"Version":"2012-10-17","Statement":[
+		{"Effect":"Allow","Action":"s3:*","Resource":"*"},
+		{"Effect":"Deny","Action":"s3:DeleteObjectVersion","Resource":"*",
+		 "Condition":{"StringEquals":{"s3:VersionId":"` + pinned + `"}}}]}`}})
+
+	status, _, body = s3AsCall(t, ts, http.MethodPost, bucket+"?delete", key, []byte(
+		`<Delete><Object><Key>k</Key><VersionId>`+pinned+`</VersionId></Object>`+
+			`<Object><Key>k</Key><VersionId>`+other+`</VersionId></Object></Delete>`), nil)
+	require.Equal(t, http.StatusOK, status, body)
+	var result struct {
+		Deleted []struct {
+			VersionID string `xml:"VersionId"`
+		} `xml:"Deleted"`
+		Errors []struct {
+			VersionID string `xml:"VersionId"`
+			Code      string `xml:"Code"`
+		} `xml:"Error"`
+	}
+	require.NoError(t, xml.Unmarshal([]byte(body), &result), body)
+	require.Len(t, result.Errors, 1, body)
+	assert.Equal(t, pinned, result.Errors[0].VersionID)
+	assert.Equal(t, "AccessDenied", result.Errors[0].Code)
+	require.Len(t, result.Deleted, 1, body)
+	assert.Equal(t, other, result.Deleted[0].VersionID)
+
+	status, _, body = s3AsCall(t, ts, http.MethodGet, bucket+"/k?versionId="+url.QueryEscape(pinned), setup, nil, nil)
+	require.Equal(t, http.StatusOK, status, body)
+	assert.Equal(t, "one", body)
+}
+
+// TestS3Authz_GetObjectAttributesOffTheWire sends GetObjectAttributes as a client does, with
+// a session policy allowing s3:GetObject alone and then both actions, and requires the first
+// to be refused and the second to reach the operation, which substrate does not route.
+func TestS3Authz_GetObjectAttributesOffTheWire(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, actions string
+		want          int
+	}{
+		{"GetObject alone", `"s3:GetObject"`, http.StatusForbidden},
+		{"both actions", `["s3:GetObject","s3:GetObjectAttributes"]`, http.StatusNotImplemented},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ts := emulator.StartTestServer(t)
+			const setup = "AKIAIOSFODNN7EXAMPLE"
+			status, _, body := s3AsCall(t, ts, http.MethodPut, "/attrs", setup, nil, nil)
+			require.Equal(t, http.StatusOK, status, body)
+			status, _, body = s3AsCall(t, ts, http.MethodPut, "/attrs/k", setup, []byte("body"), nil)
+			require.Equal(t, http.StatusOK, status, body)
+
+			key := tsAdminSession(t, ts, url.Values{"Policy": {`{"Version":"2012-10-17","Statement":[
+				{"Effect":"Allow","Action":` + tc.actions + `,"Resource":"*"}]}`}})
+			status, _, body = s3AsCall(t, ts, http.MethodGet, "/attrs/k?attributes", key, nil,
+				map[string]string{"x-amz-object-attributes": "ETag"})
+			assert.Equal(t, tc.want, status, body)
+		})
+	}
 }

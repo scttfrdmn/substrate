@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"sync/atomic"
 )
 
 // s3NullVersionID is the version ID S3 gives an object written while its bucket was
@@ -45,20 +46,27 @@ func (p *S3Plugin) loadObjectRecord(ctx context.Context, bucket, key, versionID 
 	return &obj, nil
 }
 
-// storeObject makes obj, whose body is body, the current object at key in bucket. A
-// non-empty versionID also makes it the newest version of key, as a write to a
-// versioning-enabled bucket does: obj.VersionID is set, and the body and the record are
-// stored under versionID too, with versionID at the head of the key's version list.
+// storeObject makes obj, whose body is body, the current object at key in bucket, with acl
+// as its ACL (nil clears a stored one; see [S3Plugin.s3StoreObjectACL]). A non-empty
+// versionID also makes it the newest version of key, as a write to a versioning-enabled
+// bucket does: obj.VersionID is set, and the body and the record are stored under
+// versionID too, with versionID at the head of the key's version list. A seed answering
+// the key is superseded, as [S3Plugin.supersedeSeededObject] describes.
 //
 // The current body is written last, after every record, and a failure at any step undoes
 // the steps before it. A write that fails therefore leaves the key as it was: the current
-// record never describes bytes it was not written with, and no version is left behind
-// that nothing lists, which DeleteBucket would count against the bucket forever. A failed
-// undo is joined to the error rather than dropped. What the filesystem cannot report is
-// how much of a failed body write reached the file, so a write that fails after it has
-// truncated the old body is the one step the undo cannot reverse; afero's MemMapFs, the
-// default filesystem, fails a write only at open, before it truncates.
-func (p *S3Plugin) storeObject(ctx context.Context, bucket, key, versionID string, obj *S3Object, body []byte) error {
+// record never describes bytes it was not written with, the old object's ACL is never left
+// on the new one, and no version is left behind that nothing lists, which DeleteBucket
+// would count against the bucket forever. A failed undo is joined to the error rather than
+// dropped. What the filesystem cannot report is how much of a failed body write reached
+// the file, so a write that fails after it has truncated the old body is the one step the
+// undo cannot reverse; afero's MemMapFs, the default filesystem, fails a write only at
+// open, before it truncates.
+//
+// The caller holds p.keyLocks for bucket/key. The undo restores values read before the
+// write, so a second writer committing to the key in between would be lost to it.
+func (p *S3Plugin) storeObject(ctx context.Context, bucket, key, versionID string, obj *S3Object, body []byte,
+	acl *S3AccessControlList) error {
 	var undo []func() error
 	fail := func(err error) error {
 		for i := len(undo) - 1; i >= 0; i-- {
@@ -67,6 +75,16 @@ func (p *S3Plugin) storeObject(ctx context.Context, bucket, key, versionID strin
 			}
 		}
 		return err
+	}
+	// snapshot reads the value of stateKey in namespace before the write changes it, queues
+	// its restoration, and returns it.
+	snapshot := func(namespace, stateKey string) ([]byte, error) {
+		prev, err := p.state.Get(ctx, namespace, stateKey)
+		if err != nil {
+			return nil, fmt.Errorf("get %s: %w", stateKey, err)
+		}
+		undo = append(undo, func() error { return p.restoreState(ctx, namespace, stateKey, prev) })
+		return prev, nil
 	}
 
 	if versionID != "" {
@@ -88,9 +106,9 @@ func (p *S3Plugin) storeObject(ctx context.Context, bucket, key, versionID strin
 		undo = append(undo, func() error { return p.state.Delete(ctx, s3Namespace, versionKey) })
 
 		listKey := "object_versions:" + bucket + "/" + key
-		prevList, err := p.state.Get(ctx, s3Namespace, listKey)
+		prevList, err := snapshot(s3Namespace, listKey)
 		if err != nil {
-			return fail(fmt.Errorf("get %s: %w", listKey, err))
+			return fail(err)
 		}
 		var vids []string
 		if prevList != nil {
@@ -101,13 +119,11 @@ func (p *S3Plugin) storeObject(ctx context.Context, bucket, key, versionID strin
 		if err := p.saveVersionIDs(ctx, bucket, key, append([]string{versionID}, vids...)); err != nil {
 			return fail(err)
 		}
-		undo = append(undo, func() error { return p.restoreS3State(ctx, listKey, prevList) })
 	}
 
 	currentKey := "object:" + bucket + "/" + key
-	prevCurrent, err := p.state.Get(ctx, s3Namespace, currentKey)
-	if err != nil {
-		return fail(fmt.Errorf("get %s: %w", currentKey, err))
+	if _, err := snapshot(s3Namespace, currentKey); err != nil {
+		return fail(err)
 	}
 	data, err := json.Marshal(obj)
 	if err != nil {
@@ -116,7 +132,24 @@ func (p *S3Plugin) storeObject(ctx context.Context, bucket, key, versionID strin
 	if err := p.state.Put(ctx, s3Namespace, currentKey, data); err != nil {
 		return fail(fmt.Errorf("save object metadata: %w", err))
 	}
-	undo = append(undo, func() error { return p.restoreS3State(ctx, currentKey, prevCurrent) })
+
+	// The tombstone is written under the bucket's scope or the "*" scope, whichever seed
+	// answers the key, so both are snapshotted.
+	for _, scope := range []string{bucket, "*"} {
+		if _, err := snapshot(s3CtrlNamespace, s3SeededObjectSupersededKey(bucket, scope, key)); err != nil {
+			return fail(err)
+		}
+	}
+	if err := p.supersedeSeededObject(ctx, bucket, key); err != nil {
+		return fail(err)
+	}
+
+	if _, err := snapshot(s3Namespace, "object_acl:"+bucket+"/"+key); err != nil {
+		return fail(err)
+	}
+	if err := p.s3StoreObjectACL(ctx, bucket, key, acl); err != nil {
+		return fail(err)
+	}
 
 	if err := p.writeBody(s3BodyPath(bucket, key), body); err != nil {
 		return fail(fmt.Errorf("write object body: %w", err))
@@ -124,16 +157,16 @@ func (p *S3Plugin) storeObject(ctx context.Context, bucket, key, versionID strin
 	return nil
 }
 
-// restoreS3State puts prev back as the value of key in the S3 namespace, or deletes key
-// when prev is nil, which is how a key that did not exist reads back.
-func (p *S3Plugin) restoreS3State(ctx context.Context, key string, prev []byte) error {
+// restoreState puts prev back as the value of key in namespace, or deletes key when prev
+// is nil, which is how a key that did not exist reads back.
+func (p *S3Plugin) restoreState(ctx context.Context, namespace, key string, prev []byte) error {
 	if prev == nil {
-		if err := p.state.Delete(ctx, s3Namespace, key); err != nil {
+		if err := p.state.Delete(ctx, namespace, key); err != nil {
 			return fmt.Errorf("delete %s: %w", key, err)
 		}
 		return nil
 	}
-	if err := p.state.Put(ctx, s3Namespace, key, prev); err != nil {
+	if err := p.state.Put(ctx, namespace, key, prev); err != nil {
 		return fmt.Errorf("restore %s: %w", key, err)
 	}
 	return nil
@@ -144,8 +177,16 @@ func (p *S3Plugin) restoreS3State(ctx context.Context, key string, prev []byte) 
 // that stream leaves the plugin's version counter, which PutObject draws from, where a
 // recording made by a build that did not draw this one holds it, so every later
 // PutObject replays to the version ID it was recorded with.
-func (p *S3Plugin) newVersionID(ids *IDMint) string {
-	return fmt.Sprintf("v%d-%s", p.tc.Now().UnixNano(), ids.Stream("s3-version").Hex(8))
+//
+// A request with no mint, which only an in-process caller builds (the server and the
+// replay engine both seed one from the request ID), draws from the plugin's counter
+// instead: a nil mint draws from crypto/rand, and the same calls would then mint
+// different IDs on every run.
+func (p *S3Plugin) newVersionID(reqCtx *RequestContext) string {
+	if reqCtx == nil || reqCtx.IDs == nil {
+		return fmt.Sprintf("v%d-%d", p.tc.Now().UnixNano(), atomic.AddInt64(&p.versionSeq, 1))
+	}
+	return fmt.Sprintf("v%d-%s", p.tc.Now().UnixNano(), reqCtx.IDs.Stream("s3-version").Hex(8))
 }
 
 // deleteObjectVersion handles DELETE /<bucket>/<key>?versionId=<versionID>, which

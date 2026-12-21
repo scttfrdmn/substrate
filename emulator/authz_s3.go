@@ -358,3 +358,22 @@ func (a *AuthController) decideS3DeleteEntries(reqCtx *RequestContext, req *AWSR
 	reqCtx.Metadata[s3DeniedDeletesKey] = denied
 	return nil
 }
+
+// s3VersionIDCondKey is the condition key S3 reports the version a request names under. The
+// Service Authorization Reference publishes it, as s3:versionid, on s3:GetObjectVersion,
+// s3:DeleteObjectVersion and the other version actions; condition key names match
+// case-insensitively, so a policy may spell it either way.
+const s3VersionIDCondKey = "s3:VersionId"
+
+// s3AuthzRequestContext adds the S3 condition keys that describe the request rather than any
+// resource: s3:VersionId, from the versionId the request names. A DeleteObjects entry is decided
+// as the DeleteObject it stands for, with its own versionId, so each entry reports its own version
+// ([AuthController.decideS3DeleteEntries]).
+func s3AuthzRequestContext(condCtx map[string]string, req *AWSRequest) {
+	if req.Service != "s3" {
+		return
+	}
+	if v := req.Params["versionId"]; v != "" {
+		condCtx[s3VersionIDCondKey] = v
+	}
+}
