@@ -33,6 +33,12 @@ var eksTagPrefixes = map[string]string{
 // not an EKS resource ARN is BadRequestException; one naming a resource that does not exist, or one
 // in another account or Region, is NotFoundException.
 func (p *EKSPlugin) tagTargetKey(reqCtx *RequestContext, arn string) (string, error) {
+	return eksTagTargetKey(p.state, reqCtx, arn)
+}
+
+// eksTagTargetKey is [EKSPlugin.tagTargetKey] over state, which the authorization gate resolves a
+// tag route's resource with too ([eksAuthzResource]).
+func eksTagTargetKey(state StateManager, reqCtx *RequestContext, arn string) (string, error) {
 	parts := strings.SplitN(arn, ":", 6)
 	if len(parts) != 6 || parts[0] != "arn" || parts[2] != "eks" {
 		return "", eksBadRequest(fmt.Sprintf("%q is not an EKS resource ARN.", arn))
@@ -57,7 +63,7 @@ func (p *EKSPlugin) tagTargetKey(reqCtx *RequestContext, arn string) (string, er
 	case kind == "access-entry":
 		// An access entry is keyed by its principal's ARN, which its own ARN does not carry whole, so
 		// the cluster's entries are searched for the one with this ARN.
-		entries, err := eksListRecords[EKSAccessEntry](context.Background(), p.state, eksChildPrefix(prefix, scope, segs[0]))
+		entries, err := eksListRecords[EKSAccessEntry](context.Background(), state, eksChildPrefix(prefix, scope, segs[0]))
 		if err != nil {
 			return "", err
 		}
@@ -72,7 +78,7 @@ func (p *EKSPlugin) tagTargetKey(reqCtx *RequestContext, arn string) (string, er
 	default:
 		return "", eksBadRequest(fmt.Sprintf("%q is not an EKS resource ARN.", arn))
 	}
-	rec, err := p.tagRecord(key)
+	rec, err := eksRawRecord(state, key)
 	if err != nil {
 		return "", err
 	}
@@ -86,8 +92,13 @@ func (p *EKSPlugin) tagTargetKey(reqCtx *RequestContext, arn string) (string, er
 // tagRecord loads the record at key as raw members, so the tag operations read and rewrite its tags
 // without knowing its kind. It is nil when no record is there.
 func (p *EKSPlugin) tagRecord(key string) (map[string]json.RawMessage, error) {
+	return eksRawRecord(p.state, key)
+}
+
+// eksRawRecord loads the record at key in state as raw members, or nil when none is there.
+func eksRawRecord(state StateManager, key string) (map[string]json.RawMessage, error) {
 	var rec map[string]json.RawMessage
-	found, err := eksGetRecord(context.Background(), p.state, key, &rec)
+	found, err := eksGetRecord(context.Background(), state, key, &rec)
 	if err != nil || !found {
 		return nil, err
 	}

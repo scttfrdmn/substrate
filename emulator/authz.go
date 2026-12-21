@@ -1075,6 +1075,10 @@ func (a *AuthController) buildResourceARNs(reqCtx *RequestContext, req *AWSReque
 	if req.Service == s3controlNamespace {
 		return []authzResource{s3controlAuthzResource(a.state, req, reqCtx.Region, reqCtx.AccountID)}
 	}
+	if req.Service == eksNamespace {
+		// One resource, read from the stored record with its tags ([eksAuthzResource]).
+		return []authzResource{eksAuthzResource(a.state, reqCtx, req)}
+	}
 	return []authzResource{{
 		ARN:  a.buildResourceARN(reqCtx, req),
 		Tags: a.resourceTagsFor(reqCtx, req),

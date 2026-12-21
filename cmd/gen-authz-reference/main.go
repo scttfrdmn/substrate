@@ -55,7 +55,7 @@ import (
 // services are the services whose request resource substrate derives per operation, and
 // so the only ones whose reference data it needs. Adding a service here is what makes its
 // actions available to a per-operation resource table; nothing else consults the file.
-var services = []string{"autoscaling", "ec2", "elasticloadbalancing", "iam"}
+var services = []string{"autoscaling", "ec2", "eks", "elasticloadbalancing", "iam"}
 
 // actionServices are the IAM service prefixes, other than those in [services], that substrate
 // authorizes some plugin's requests under, sorted. Only their action names are vendored, in

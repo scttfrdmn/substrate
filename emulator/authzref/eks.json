@@ -1,0 +1,534 @@
+{
+  "Name": "eks",
+  "Version": "v1.5",
+  "Actions": [
+    {
+      "Name": "AccessKubernetesApi",
+      "Resources": [
+        "cluster"
+      ]
+    },
+    {
+      "Name": "ActivateCertificateAuthority",
+      "Resources": [
+        "cluster"
+      ]
+    },
+    {
+      "Name": "AssociateAccessPolicy",
+      "Resources": [
+        "access-entry"
+      ]
+    },
+    {
+      "Name": "AssociateEncryptionConfig",
+      "Resources": [
+        "cluster"
+      ]
+    },
+    {
+      "Name": "AssociateIdentityProviderConfig",
+      "Resources": [
+        "cluster"
+      ]
+    },
+    {
+      "Name": "CancelUpdate",
+      "Resources": [
+        "cluster"
+      ]
+    },
+    {
+      "Name": "CreateAccessEntry",
+      "Resources": [
+        "cluster"
+      ]
+    },
+    {
+      "Name": "CreateAddon",
+      "Resources": [
+        "cluster",
+        "podidentityassociation"
+      ]
+    },
+    {
+      "Name": "CreateCapability",
+      "Resources": [
+        "cluster"
+      ]
+    },
+    {
+      "Name": "CreateCertificateAuthority",
+      "Resources": [
+        "cluster"
+      ]
+    },
+    {
+      "Name": "CreateCluster",
+      "Resources": []
+    },
+    {
+      "Name": "CreateEksAnywhereSubscription",
+      "Resources": []
+    },
+    {
+      "Name": "CreateFargateProfile",
+      "Resources": [
+        "cluster"
+      ]
+    },
+    {
+      "Name": "CreateNodegroup",
+      "Resources": [
+        "cluster"
+      ]
+    },
+    {
+      "Name": "CreatePodIdentityAssociation",
+      "Resources": [
+        "cluster"
+      ]
+    },
+    {
+      "Name": "DeleteAccessEntry",
+      "Resources": [
+        "access-entry"
+      ]
+    },
+    {
+      "Name": "DeleteAddon",
+      "Resources": [
+        "addon",
+        "podidentityassociation"
+      ]
+    },
+    {
+      "Name": "DeleteCapability",
+      "Resources": [
+        "capability"
+      ]
+    },
+    {
+      "Name": "DeleteCertificateAuthority",
+      "Resources": [
+        "cluster"
+      ]
+    },
+    {
+      "Name": "DeleteCluster",
+      "Resources": [
+        "cluster"
+      ]
+    },
+    {
+      "Name": "DeleteEksAnywhereSubscription",
+      "Resources": [
+        "eks-anywhere-subscription"
+      ]
+    },
+    {
+      "Name": "DeleteFargateProfile",
+      "Resources": [
+        "fargateprofile"
+      ]
+    },
+    {
+      "Name": "DeleteNodegroup",
+      "Resources": [
+        "nodegroup"
+      ]
+    },
+    {
+      "Name": "DeletePodIdentityAssociation",
+      "Resources": [
+        "podidentityassociation"
+      ]
+    },
+    {
+      "Name": "DeregisterCluster",
+      "Resources": [
+        "cluster"
+      ]
+    },
+    {
+      "Name": "DescribeAccessEntry",
+      "Resources": [
+        "access-entry"
+      ]
+    },
+    {
+      "Name": "DescribeAddon",
+      "Resources": [
+        "addon"
+      ]
+    },
+    {
+      "Name": "DescribeAddonConfiguration",
+      "Resources": []
+    },
+    {
+      "Name": "DescribeAddonVersions",
+      "Resources": []
+    },
+    {
+      "Name": "DescribeCapability",
+      "Resources": [
+        "capability"
+      ]
+    },
+    {
+      "Name": "DescribeCertificateAuthority",
+      "Resources": [
+        "cluster"
+      ]
+    },
+    {
+      "Name": "DescribeCluster",
+      "Resources": [
+        "cluster"
+      ]
+    },
+    {
+      "Name": "DescribeClusterVersions",
+      "Resources": []
+    },
+    {
+      "Name": "DescribeEksAnywhereSubscription",
+      "Resources": [
+        "eks-anywhere-subscription"
+      ]
+    },
+    {
+      "Name": "DescribeFargateProfile",
+      "Resources": [
+        "fargateprofile"
+      ]
+    },
+    {
+      "Name": "DescribeIdentityProviderConfig",
+      "Resources": [
+        "identityproviderconfig"
+      ]
+    },
+    {
+      "Name": "DescribeInsight",
+      "Resources": [
+        "cluster"
+      ]
+    },
+    {
+      "Name": "DescribeInsightsRefresh",
+      "Resources": [
+        "cluster"
+      ]
+    },
+    {
+      "Name": "DescribeNodegroup",
+      "Resources": [
+        "nodegroup"
+      ]
+    },
+    {
+      "Name": "DescribePodIdentityAssociation",
+      "Resources": [
+        "podidentityassociation"
+      ]
+    },
+    {
+      "Name": "DescribeUpdate",
+      "Resources": [
+        "addon",
+        "capability",
+        "cluster",
+        "nodegroup"
+      ]
+    },
+    {
+      "Name": "DisassociateAccessPolicy",
+      "Resources": [
+        "access-entry"
+      ]
+    },
+    {
+      "Name": "DisassociateIdentityProviderConfig",
+      "Resources": [
+        "identityproviderconfig"
+      ]
+    },
+    {
+      "Name": "ListAccessEntries",
+      "Resources": [
+        "cluster"
+      ]
+    },
+    {
+      "Name": "ListAccessPolicies",
+      "Resources": []
+    },
+    {
+      "Name": "ListAddons",
+      "Resources": [
+        "cluster"
+      ]
+    },
+    {
+      "Name": "ListAssociatedAccessPolicies",
+      "Resources": [
+        "access-entry"
+      ]
+    },
+    {
+      "Name": "ListCapabilities",
+      "Resources": [
+        "cluster"
+      ]
+    },
+    {
+      "Name": "ListCertificateAuthorities",
+      "Resources": [
+        "cluster"
+      ]
+    },
+    {
+      "Name": "ListClusters",
+      "Resources": []
+    },
+    {
+      "Name": "ListDashboardData",
+      "Resources": [
+        "dashboard"
+      ]
+    },
+    {
+      "Name": "ListDashboardResources",
+      "Resources": [
+        "dashboard"
+      ]
+    },
+    {
+      "Name": "ListEksAnywhereSubscriptions",
+      "Resources": []
+    },
+    {
+      "Name": "ListFargateProfiles",
+      "Resources": [
+        "cluster"
+      ]
+    },
+    {
+      "Name": "ListIdentityProviderConfigs",
+      "Resources": [
+        "cluster"
+      ]
+    },
+    {
+      "Name": "ListInsights",
+      "Resources": [
+        "cluster"
+      ]
+    },
+    {
+      "Name": "ListNodegroups",
+      "Resources": [
+        "cluster"
+      ]
+    },
+    {
+      "Name": "ListPodIdentityAssociations",
+      "Resources": [
+        "cluster"
+      ]
+    },
+    {
+      "Name": "ListTagsForResource",
+      "Resources": [
+        "addon",
+        "capability",
+        "cluster",
+        "dashboard",
+        "eks-anywhere-subscription",
+        "fargateprofile",
+        "identityproviderconfig",
+        "nodegroup"
+      ]
+    },
+    {
+      "Name": "ListUpdates",
+      "Resources": [
+        "addon",
+        "capability",
+        "cluster",
+        "nodegroup"
+      ]
+    },
+    {
+      "Name": "MutateViaKubernetesApi",
+      "Resources": [
+        "cluster"
+      ]
+    },
+    {
+      "Name": "RegisterCluster",
+      "Resources": []
+    },
+    {
+      "Name": "StartInsightsRefresh",
+      "Resources": [
+        "cluster"
+      ]
+    },
+    {
+      "Name": "TagResource",
+      "Resources": [
+        "access-entry",
+        "addon",
+        "capability",
+        "cluster",
+        "dashboard",
+        "eks-anywhere-subscription",
+        "fargateprofile",
+        "identityproviderconfig",
+        "nodegroup",
+        "podidentityassociation"
+      ]
+    },
+    {
+      "Name": "UntagResource",
+      "Resources": [
+        "access-entry",
+        "addon",
+        "capability",
+        "cluster",
+        "dashboard",
+        "eks-anywhere-subscription",
+        "fargateprofile",
+        "identityproviderconfig",
+        "nodegroup",
+        "podidentityassociation"
+      ]
+    },
+    {
+      "Name": "UpdateAccessEntry",
+      "Resources": [
+        "access-entry"
+      ]
+    },
+    {
+      "Name": "UpdateAddon",
+      "Resources": [
+        "addon",
+        "podidentityassociation"
+      ]
+    },
+    {
+      "Name": "UpdateCapability",
+      "Resources": [
+        "capability"
+      ]
+    },
+    {
+      "Name": "UpdateClusterConfig",
+      "Resources": [
+        "cluster"
+      ]
+    },
+    {
+      "Name": "UpdateClusterVersion",
+      "Resources": [
+        "cluster"
+      ]
+    },
+    {
+      "Name": "UpdateEksAnywhereSubscription",
+      "Resources": [
+        "eks-anywhere-subscription"
+      ]
+    },
+    {
+      "Name": "UpdateNodegroupConfig",
+      "Resources": [
+        "nodegroup"
+      ]
+    },
+    {
+      "Name": "UpdateNodegroupVersion",
+      "Resources": [
+        "nodegroup"
+      ]
+    },
+    {
+      "Name": "UpdatePodIdentityAssociation",
+      "Resources": [
+        "podidentityassociation"
+      ]
+    }
+  ],
+  "Resources": [
+    {
+      "Name": "access-entry",
+      "ARNFormats": [
+        "arn:${Partition}:eks:${Region}:${Account}:access-entry/${ClusterName}/${IamIdentityType}/${IamIdentityAccountID}/${IamIdentityName}/${UUID}"
+      ]
+    },
+    {
+      "Name": "access-policy",
+      "ARNFormats": [
+        "arn:${Partition}:eks::aws:cluster-access-policy/${AccessPolicyName}"
+      ]
+    },
+    {
+      "Name": "addon",
+      "ARNFormats": [
+        "arn:${Partition}:eks:${Region}:${Account}:addon/${ClusterName}/${AddonName}/${UUID}"
+      ]
+    },
+    {
+      "Name": "capability",
+      "ARNFormats": [
+        "arn:${Partition}:eks:${Region}:${Account}:capability/${ClusterName}/${CapabilityType}/${CapabilityName}/${UUID}"
+      ]
+    },
+    {
+      "Name": "cluster",
+      "ARNFormats": [
+        "arn:${Partition}:eks:${Region}:${Account}:cluster/${ClusterName}"
+      ]
+    },
+    {
+      "Name": "dashboard",
+      "ARNFormats": [
+        "arn:${Partition}:eks:${Region}:${Account}:dashboard/${DashboardName}"
+      ]
+    },
+    {
+      "Name": "eks-anywhere-subscription",
+      "ARNFormats": [
+        "arn:${Partition}:eks:${Region}:${Account}:eks-anywhere-subscription/${UUID}"
+      ]
+    },
+    {
+      "Name": "fargateprofile",
+      "ARNFormats": [
+        "arn:${Partition}:eks:${Region}:${Account}:fargateprofile/${ClusterName}/${FargateProfileName}/${UUID}"
+      ]
+    },
+    {
+      "Name": "identityproviderconfig",
+      "ARNFormats": [
+        "arn:${Partition}:eks:${Region}:${Account}:identityproviderconfig/${ClusterName}/${IdentityProviderType}/${IdentityProviderConfigName}/${UUID}"
+      ]
+    },
+    {
+      "Name": "nodegroup",
+      "ARNFormats": [
+        "arn:${Partition}:eks:${Region}:${Account}:nodegroup/${ClusterName}/${NodegroupName}/${UUID}"
+      ]
+    },
+    {
+      "Name": "podidentityassociation",
+      "ARNFormats": [
+        "arn:${Partition}:eks:${Region}:${Account}:podidentityassociation/${ClusterName}/${UUID}"
+      ]
+    }
+  ]
+}

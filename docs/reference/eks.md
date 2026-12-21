@@ -195,6 +195,25 @@ The bundled AWS managed policy catalog carries the policies an EKS cluster's rol
 `AmazonEKSFargatePodExecutionRolePolicy`. See [AWS managed policies are a seeded
 catalog](/reference/iam#aws-managed-policies-are-a-seeded-catalog).
 
+## A request is authorized against the resource it names
+
+With IAM enforcement on, each EKS request is decided against the resource the Service
+Authorization Reference (vendored as `emulator/authzref/eks.json`) gives its action:
+
+- A request about one cluster, node group, Fargate profile, add-on, access entry or identity
+  provider config is decided against that resource's ARN.
+- A create or list under a cluster, such as CreateNodegroup or ListAddons, is decided against the
+  cluster's ARN.
+- CreateCluster, ListClusters, DescribeAddonVersions and ListAccessPolicies are decided against
+  `*`.
+- DescribeUpdate and ListUpdates are decided against the node group or add-on that `nodegroupName`
+  or `addonName` names, and otherwise against the cluster.
+- A tag route is decided against the ARN in its path.
+
+A child's ARN ends in a UUID minted at creation. One that does not exist yet is named with that
+segment as `*`, so `arn:aws:eks:us-east-1:123456789012:nodegroup/dev/*` covers every node group
+of `dev`, created or not. The resource's stored tags are reported as `aws:ResourceTag/<key>`.
+
 ## What a refusal reports
 
 Codes and HTTP statuses follow the model: `InvalidParameterException`/400,
