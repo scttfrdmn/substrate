@@ -497,7 +497,7 @@ func (p *EC2Plugin) runInstancesIdempotently(
 	p.sgMu.Lock()
 	defer p.sgMu.Unlock()
 	if token.present() {
-		if token.scopes, err = p.runInstancesTokenScopes(reqCtx, req.Params); err != nil {
+		if token.scopes, token.zone, err = p.runInstancesTokenScopes(reqCtx, req.Params); err != nil {
 			return nil, "", false, err
 		}
 		rec, err := p.lookupClientToken(reqCtx, token)
@@ -524,8 +524,8 @@ func (p *EC2Plugin) runInstancesIdempotently(
 }
 
 // runInstancesTokenScopes returns the scopes a RunInstances ClientToken is looked up and recorded
-// under ([ec2ClientToken.scopes]): the subnet the request names and its Availability Zone for a
-// zonal token, and none for a Regional one.
+// under ([ec2ClientToken.scopes]) — the subnet the request names and its Availability Zone for a
+// zonal token, and none for a Regional one — and the zone ([ec2ClientToken.zone]).
 //
 // The idempotency guide: RunInstances "uses zonal idempotency" when the request explicitly names a
 // zone "using the AvailabilityZone parameter in the Placement data type" or implicitly names one
@@ -536,35 +536,34 @@ func (p *EC2Plugin) runInstancesIdempotently(
 // happened to the subnet since. The zone is Placement.AvailabilityZone, else the subnet's, which is
 // read from state: a subnet that does not exist contributes no zone, and a launch naming it is
 // refused with InvalidSubnetID.NotFound unless its subnet scope answers a retry.
-func (p *EC2Plugin) runInstancesTokenScopes(reqCtx *RequestContext, params map[string]string) ([]string, error) {
+func (p *EC2Plugin) runInstancesTokenScopes(reqCtx *RequestContext, params map[string]string) (scopes []string, zone string, err error) {
 	subnetID := params["SubnetId"]
 	if subnetID == "" {
 		if primary := ec2PrimaryInterface(ec2ParseNetworkInterfaces(params, "")); primary != nil {
 			subnetID = primary.SubnetID
 		}
 	}
-	var scopes []string
 	if subnetID != "" {
 		scopes = append(scopes, subnetID)
 	}
 	if az := params["Placement.AvailabilityZone"]; az != "" {
-		return append(scopes, az), nil
+		return append(scopes, az), az, nil
 	}
 	if subnetID == "" {
-		return nil, nil
+		return nil, "", nil
 	}
 	data, err := p.state.Get(context.Background(), ec2Namespace, "subnet:"+reqCtx.AccountID+"/"+reqCtx.Region+"/"+subnetID)
 	if err != nil {
-		return nil, fmt.Errorf("ec2 runInstances get subnet for client token: %w", err)
+		return nil, "", fmt.Errorf("ec2 runInstances get subnet for client token: %w", err)
 	}
 	if data == nil {
-		return scopes, nil
+		return scopes, "", nil
 	}
 	var subnet EC2Subnet
 	if err := json.Unmarshal(data, &subnet); err != nil {
-		return nil, fmt.Errorf("ec2 runInstances unmarshal subnet for client token: %w", err)
+		return nil, "", fmt.Errorf("ec2 runInstances unmarshal subnet for client token: %w", err)
 	}
-	return append(scopes, subnet.AvailabilityZone), nil
+	return append(scopes, subnet.AvailabilityZone), subnet.AvailabilityZone, nil
 }
 
 // instancesForClientToken reads the instances a RunInstances carrying rec's token launched, in

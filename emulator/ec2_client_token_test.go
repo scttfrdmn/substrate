@@ -189,11 +189,16 @@ func TestEC2RunInstances_TokensAreScopedToAccountRegionAndZone(t *testing.T) {
 	alsoPlaced["Placement.AvailabilityZone"] = "us-east-1c"
 	assert.Equal(t, inC.ReservationID, ec2TokenRun(t, p, ctx, alsoPlaced).ReservationID,
 		"the zone is not one of the compared parameters")
+	elsewhere := maps.Clone(viaSubnet)
+	elsewhere["Placement.AvailabilityZone"] = "us-east-1b"
+	_, awsErr := ec2TokenCall(t, p, ctx, "RunInstances", withImage(elsewhere))
+	require.NotNil(t, awsErr, "the subnet's token, named with another zone, is the same token with other parameters")
+	assert.Equal(t, "IdempotentParameterMismatch", awsErr.Code)
 	viaInterface := map[string]string{
 		"ClientToken": "tok-sub", "InstanceType": "t3.micro",
 		"NetworkInterface.1.DeviceIndex": "0", "NetworkInterface.1.SubnetId": subnet,
 	}
-	_, awsErr := ec2TokenCall(t, p, ctx, "RunInstances", withImage(viaInterface))
+	_, awsErr = ec2TokenCall(t, p, ctx, "RunInstances", withImage(viaInterface))
 	require.NotNil(t, awsErr, "the primary interface's subnet names the same zone, so this is the same token with other parameters")
 	assert.Equal(t, "IdempotentParameterMismatch", awsErr.Code)
 
@@ -247,6 +252,13 @@ func TestEC2RunInstances_ARetryFindsItsTokenAfterItsSubnetIsDeleted(t *testing.T
 		assert.Equal(t, l.launched.ids(), again.ids(), l.name)
 		assert.Equal(t, "terminated", again.Instances[0].State, "%s: as it is now", l.name)
 		ec2AssertMintUntouched(t, retry.IDs, seed)
+
+		// The zone the launch was made in is still compared when the request names one.
+		elsewhere := maps.Clone(l.params)
+		elsewhere["Placement.AvailabilityZone"] = "us-east-1a"
+		_, awsErr := ec2TokenCall(t, p, ctx, "RunInstances", withImage(elsewhere))
+		require.NotNil(t, awsErr, "%s: another zone is the same token with other parameters", l.name)
+		assert.Equal(t, "IdempotentParameterMismatch", awsErr.Code, l.name)
 	}
 }
 

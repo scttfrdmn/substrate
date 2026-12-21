@@ -13,7 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - EC2: `RunInstances` honours `ClientToken`: a retry answers the first reservation and launches nothing, changed parameters are `IdempotentParameterMismatch`, and `client-token` filters (#1758).
 - EC2: `CreateNetworkInterface` honours `ClientToken`, answering a retry with the interface first created and echoing `clientToken` (#1739).
 - EC2: instances record shutdown behaviour, stop protection and `EbsOptimized`; stop protection refuses `StopInstances` and `TerminateInstances`; `sourceDestCheck` reads and modifies (#1738).
-- EC2: a launch mapping naming an AMI's own device without a size or snapshot overrides it and takes its size, as Terraform's `root_block_device` sends (#1738).
+- EC2: a launch mapping naming an AMI's own device overrides it, keeping the device's size, type, IOPS and encryption it leaves unset, as Terraform's `root_block_device` needs (#1738).
 
 ### Security
 
@@ -24,6 +24,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - EC2: `CreateRouteTable` requires an existing `VpcId`; `AssociateRouteTable` refuses an unknown or already-associated subnet or gateway, or a gateway not attached to the table's VPC; an internet gateway with an edge association cannot be detached or deleted; `DisassociateRouteTable` refuses an unknown or main association; `ReplaceRouteTableAssociation` refuses another VPC's table; `DeleteRouteTable` refuses an associated table (#1736).
 - EC2: re-record an event log from v0.135.0 or earlier in which two `RunInstances` calls share a `ClientToken`; on replay the second now answers the first reservation instead of launching (#1758).
 - EC2: give an SDK client in a `RunTwice` journey a deterministic idempotency token provider (aws-sdk-go-v2: `ec2.Options.IdempotencyTokenProvider`), or set `ClientToken` yourself; the SDK's random token now reaches state and responses (#1758).
+- EC2: re-record an event log in which a launch names one of a registered AMI's own devices; that volume now takes the device's size, type, IOPS, throughput, `DeleteOnTermination` and encryption the launch left unset (#1738).
 - EC2: stop an instance before `ModifyInstanceAttribute` sets `EbsOptimized.Value`; a `StopInstances` naming a terminated, stop-protected or unknown instance now stops none of those named (#1738).
 
 ## [v0.135.0] - 2026-12-20

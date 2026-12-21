@@ -2184,14 +2184,24 @@ Eight refusals:
 | A `VirtualName` beside any `Ebs.*` member | Substrate's own — AWS documents no rule |
 
 **A mapping naming one of the AMI's own devices overrides it** and is not held to the first
-row: it takes that device's size when it names neither a size nor a snapshot. The user guide's
-override example names an AMI volume with only `Ebs.VolumeSize` and adds "Notice that you don't
-need to specify the snapshot ID again". So `/dev/xvda` with only `Ebs.Encrypted` on an Amazon
-Linux AMI is an encrypted root volume, which is what the Terraform AWS provider's `aws_instance`
-`root_block_device { encrypted = true }` sends. The AMI's devices are the ones
-[DescribeImages reports](#an-ami-reports-its-architecture-platform-and-root-device): its
-recorded mapping, or its root device alone. The size is that mapping's, else its snapshot's,
-else 8 GiB, and the volume records no snapshot, as a synthesized root volume records none.
+row. The user guide's override example names an AMI volume with only `Ebs.VolumeSize` and adds
+"Notice that you don't need to specify the snapshot ID again": the override changes what it
+states and keeps the device's configuration for the rest. So `/dev/xvda` with only
+`Ebs.Encrypted` on an Amazon Linux AMI is an encrypted root volume, which is what the Terraform
+AWS provider's `aws_instance` `root_block_device { encrypted = true }` sends.
+
+- **What is kept.** A mapping naming no snapshot of its own takes from the device whatever it
+  leaves unset: the size, the volume type, `DeleteOnTermination`, and the IOPS and throughput.
+  The IOPS and throughput are kept only when the mapping keeps the device's type, because one
+  type's provisioned performance does not carry to another; that rule is substrate's reading.
+- **Encryption** is the mapping's, the AMI's or its snapshot's. `EbsBlockDevice.Encrypted` says
+  "In no case can you remove encryption from an encrypted volume".
+- **The AMI's devices** are the ones
+  [DescribeImages reports](#an-ami-reports-its-architecture-platform-and-root-device): its
+  recorded mapping, or its root device alone. A size is the device's, else its snapshot's, else
+  8 GiB.
+- **No snapshot is recorded on the volume**, just as none is recorded on a synthesized root
+  volume.
 
 The two snapshot refusals carry different codes on purpose. A snapshot substrate cannot
 find is an `InvalidSnapshot.NotFound` about the *ID* — which is what a caller naming a

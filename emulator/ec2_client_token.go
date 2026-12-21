@@ -59,6 +59,10 @@ type ec2ClientTokenRecord struct {
 	// MemberIDs are the resources the create made under ResourceID, in creation order:
 	// RunInstances' instances. Empty for a create that makes one resource.
 	MemberIDs []string `json:"memberIds,omitempty"`
+
+	// Zone is the Availability Zone a zonal token's request named, explicitly or through its
+	// subnet, and empty for a Regional one; see [ec2ClientToken.zone].
+	Zone string `json:"zone,omitempty"`
 }
 
 // ec2ClientToken is one request's ClientToken, validated and paired with the request's
@@ -85,6 +89,13 @@ type ec2ClientToken struct {
 	// what makes a request naming another subnet in that zone the same token with other
 	// parameters. A subnet ID and a zone name cannot be equal, so the two scopes cannot collide.
 	scopes []string
+
+	// zone is the Availability Zone the request names, explicitly or through its subnet, when
+	// it can be read. The zone is left out of the fingerprint, being part of the scope, so a
+	// record found under the subnet scope is compared on it here: a request naming the subnet
+	// and another zone is the same token with other parameters. A request whose subnet has
+	// been deleted and that names no zone has none to compare.
+	zone string
 
 	// fingerprint is the request's [ec2RequestFingerprint], less the excluded parameters.
 	fingerprint string
@@ -189,7 +200,7 @@ func (p *EC2Plugin) lookupClientToken(reqCtx *RequestContext, t ec2ClientToken) 
 	if err := json.Unmarshal(data, &rec); err != nil {
 		return nil, fmt.Errorf("ec2 unmarshal client token: %w", err)
 	}
-	if rec.Fingerprint != t.fingerprint {
+	if rec.Fingerprint != t.fingerprint || (t.zone != "" && rec.Zone != "" && rec.Zone != t.zone) {
 		return nil, ec2IdempotentParameterMismatch()
 	}
 	return &rec, nil
@@ -201,7 +212,7 @@ func (p *EC2Plugin) recordClientToken(reqCtx *RequestContext, t ec2ClientToken, 
 	if !t.present() {
 		return nil
 	}
-	rec := ec2ClientTokenRecord{Fingerprint: t.fingerprint, ResourceID: resourceID, MemberIDs: memberIDs}
+	rec := ec2ClientTokenRecord{Fingerprint: t.fingerprint, ResourceID: resourceID, MemberIDs: memberIDs, Zone: t.zone}
 	for _, key := range t.keys(reqCtx.AccountID, reqCtx.Region) {
 		if err := p.putEC2Record(context.Background(), key, rec); err != nil {
 			return fmt.Errorf("ec2 record client token: %w", err)

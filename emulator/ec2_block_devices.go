@@ -485,21 +485,30 @@ func ec2ResolveSnapshotSizes(
 }
 
 // ec2InheritImageDevices returns mappings with each one that overrides a device the AMI's own
-// block device mapping holds, and names neither a snapshot nor a size, given that device's size.
+// block device mapping holds, and names no snapshot of its own, completed from that device.
 //
 // The user guide's worked example of a launch mapping overriding an AMI's
 // (AWSEC2/latest/UserGuide/instance-block-device-mapping.html) names /dev/sdh, an AMI volume
 // created from a snapshot, with only Ebs.VolumeSize, and adds "Notice that you don't need to
-// specify the snapshot ID again". The override takes what it does not state from the AMI's
-// device, so a mapping that names the AMI's root device with only Ebs.Encrypted — which is what
-// the Terraform AWS provider's aws_instance root_block_device sends — is a root volume of the
-// AMI's size, not a new volume refused for naming no size.
+// specify the snapshot ID again": the override changes what it states and keeps the AMI device's
+// configuration for the rest. So a mapping that names the AMI's root device with only
+// Ebs.Encrypted — which is what the Terraform AWS provider's aws_instance root_block_device
+// sends — is the AMI's root volume, encrypted, not a new volume refused for naming no size.
+//
+// What a request leaves unset is taken from the AMI's device: the size, the volume type,
+// DeleteOnTermination, and the IOPS and throughput when the request keeps the device's type (a
+// different type's provisioned performance does not carry over, which is substrate's reading).
+// Encryption is the request's, the AMI mapping's or the snapshot's: EbsBlockDevice.Encrypted
+// describes changing "the encryption state of an EBS volume ... while being restored from a
+// backing snapshot" and adds "In no case can you remove encryption from an encrypted volume".
+// A size, IOPS or throughput is unset when its raw request string is empty and its value is zero;
+// the value is read too because a launch template recorded before #671 carries a size with no raw
+// string.
 //
 // The AMI's devices are its recorded mapping, or its root device alone when it records none, as
 // [EC2Plugin.describeImages] reports them: RootDeviceName, else /dev/sda1. A device's size is the
 // mapping's, else its snapshot's, else the 8 GiB default, which is what a root volume a launch
-// synthesizes gets. Only the size is taken: the volume records no snapshot, as a synthesized root
-// volume records none.
+// synthesizes gets. The volume records no snapshot, as a synthesized root volume records none.
 func ec2InheritImageDevices(
 	mappings []EC2BlockDeviceMapping,
 	img EC2Image,
@@ -508,19 +517,26 @@ func ec2InheritImageDevices(
 	if len(mappings) == 0 {
 		return mappings
 	}
-	sizeOf := func(size int, snapshotID string) int {
-		if size > 0 {
-			return size
+	// device completes one of the AMI's devices: its size resolved, and its encryption the
+	// mapping's or its snapshot's.
+	device := func(bdm EC2BlockDeviceMapping) EC2BlockDeviceMapping {
+		snap, found := EC2Snapshot{}, false
+		if bdm.SnapshotID != "" {
+			snap, found = resolveSnapshot(bdm.SnapshotID)
 		}
-		if snap, found := resolveSnapshot(snapshotID); snapshotID != "" && found && snap.VolumeSize > 0 {
-			return int(snap.VolumeSize)
+		if bdm.VolumeSize <= 0 {
+			bdm.VolumeSize = ec2DefaultVolumeSizeGiB
+			if found && snap.VolumeSize > 0 {
+				bdm.VolumeSize = int(snap.VolumeSize)
+			}
 		}
-		return ec2DefaultVolumeSizeGiB
+		bdm.Encrypted = bdm.Encrypted || (found && snap.Encrypted)
+		return bdm
 	}
-	devices := map[string]int{}
+	devices := map[string]EC2BlockDeviceMapping{}
 	for _, bdm := range img.BlockDeviceMappings {
 		if ec2CreatesEBSVolume(bdm) && bdm.VirtualName == "" && bdm.DeviceName != "" {
-			devices[bdm.DeviceName] = sizeOf(bdm.VolumeSize, bdm.SnapshotID)
+			devices[bdm.DeviceName] = device(bdm)
 		}
 	}
 	if len(img.BlockDeviceMappings) == 0 {
@@ -528,17 +544,33 @@ func ec2InheritImageDevices(
 		if root == "" {
 			root = ec2RootDeviceSDA1
 		}
-		devices[root] = sizeOf(0, img.SnapshotID)
+		devices[root] = device(EC2BlockDeviceMapping{DeviceName: root, SnapshotID: img.SnapshotID})
 	}
 	out := make([]EC2BlockDeviceMapping, len(mappings))
 	copy(out, mappings)
 	for i := range out {
 		bdm := &out[i]
-		size, onImage := devices[bdm.DeviceName]
-		if !onImage || bdm.NoDevice || bdm.VirtualName != "" || bdm.SnapshotID != "" || bdm.VolumeSizeRaw != "" {
+		ami, onImage := devices[bdm.DeviceName]
+		if !onImage || bdm.NoDevice || bdm.VirtualName != "" || bdm.SnapshotID != "" {
 			continue
 		}
-		bdm.VolumeSize = size
+		if bdm.VolumeSizeRaw == "" && bdm.VolumeSize <= 0 {
+			bdm.VolumeSize = ami.VolumeSize
+		}
+		sameType := bdm.VolumeType == "" || strings.EqualFold(bdm.VolumeType, ami.VolumeType)
+		if bdm.VolumeType == "" {
+			bdm.VolumeType = ami.VolumeType
+		}
+		if sameType && bdm.IOPSRaw == "" && bdm.IOPS <= 0 {
+			bdm.IOPS = ami.IOPS
+		}
+		if sameType && bdm.ThroughputRaw == "" && bdm.Throughput <= 0 {
+			bdm.Throughput = ami.Throughput
+		}
+		if bdm.DeleteOnTermination == "" {
+			bdm.DeleteOnTermination = ami.DeleteOnTermination
+		}
+		bdm.Encrypted = bdm.Encrypted || ami.Encrypted
 	}
 	return out
 }
