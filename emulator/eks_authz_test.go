@@ -110,7 +110,9 @@ func eksStatement(effect, action string, resources ...string) emulator.PolicySta
 func TestEKS_AuthzScopesEachResourceType(t *testing.T) {
 	t.Parallel()
 	e := newEKSAuthzEnv(t)
-	entry := func(c string) string { return "/clusters/" + c + "/access-entries/" + url.PathEscape(eksAuthzPrincipal) }
+	entry := func(c string) string {
+		return "/clusters/" + c + "/access-entries/" + url.PathEscape(eksAuthzPrincipal)
+	}
 	idp := map[string]any{"identityProviderConfig": map[string]any{"type": "oidc", "name": "corp"}}
 	for _, tc := range []struct {
 		kind, action, method string
