@@ -434,6 +434,39 @@ func TestEC2_BlockDeviceMapping_AnOverrideKeepsTheImageDevicesConfiguration(t *t
 	t.Fatalf("no volume at /dev/sdh: %+v", out.Volumes)
 }
 
+// TestEC2_BlockDeviceMapping_AnImageWithoutAnEBSRootStillHasItsRoot pins that an AMI whose mapping
+// holds only instance store and NoDevice entries still has its root device: a launch that maps the
+// root with only Ebs.Encrypted gets the 8 GiB root volume, encrypted, rather than being refused for
+// naming no snapshot or size.
+func TestEC2_BlockDeviceMapping_AnImageWithoutAnEBSRootStillHasItsRoot(t *testing.T) {
+	t.Parallel()
+	p, ctx, _ := setupEC2WirePlugin(t)
+	image := ec2WireElement(t, "RegisterImage", ec2Wire(t, p, ctx, "RegisterImage", map[string]string{
+		"Name": "instance-store-only", "RootDeviceName": "/dev/xvda",
+		"BlockDeviceMapping.1.DeviceName": "/dev/sdb", "BlockDeviceMapping.1.VirtualName": "ephemeral0",
+		"BlockDeviceMapping.2.DeviceName": "/dev/sdc", "BlockDeviceMapping.2.NoDevice": "",
+	}), "imageId")
+
+	launched := ec2WireElement(t, "RunInstances", ec2Wire(t, p, ctx, "RunInstances", map[string]string{
+		"ImageId": image, "MinCount": "1", "MaxCount": "1",
+		"BlockDeviceMapping.1.DeviceName": "/dev/xvda", "BlockDeviceMapping.1.Ebs.Encrypted": "true",
+	}), "instanceId")
+	var out struct {
+		Volumes []struct {
+			Size      string `xml:"size"`
+			Encrypted string `xml:"encrypted"`
+			Device    string `xml:"attachmentSet>item>device"`
+		} `xml:"volumeSet>item"`
+	}
+	require.NoError(t, xml.Unmarshal(ec2Wire(t, p, ctx, "DescribeVolumes", map[string]string{
+		"Filter.1.Name": "attachment.instance-id", "Filter.1.Value.1": launched,
+	}), &out))
+	require.Len(t, out.Volumes, 1, "the root volume alone: %+v", out.Volumes)
+	assert.Equal(t, "/dev/xvda", out.Volumes[0].Device)
+	assert.Equal(t, "8", out.Volumes[0].Size, "the default root size")
+	assert.Equal(t, "true", out.Volumes[0].Encrypted, "the one member the override states")
+}
+
 // TestEC2_BlockDeviceMapping_ATemplateSizeWithoutItsRawStringIsKept pins that an override's size
 // is the request's whenever it has one: a launch template recorded before #671 carries the size
 // with no raw string, and its 100 GiB root stays 100 GiB rather than taking the image's 8.

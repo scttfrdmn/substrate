@@ -2196,10 +2196,11 @@ AWS provider's `aws_instance` `root_block_device { encrypted = true }` sends.
   type's provisioned performance does not carry to another; that rule is substrate's reading.
 - **Encryption** is the mapping's, the AMI's or its snapshot's. `EbsBlockDevice.Encrypted` says
   "In no case can you remove encryption from an encrypted volume".
-- **The AMI's devices** are the ones
-  [DescribeImages reports](#an-ami-reports-its-architecture-platform-and-root-device): its
-  recorded mapping, or its root device alone. A size is the device's, else its snapshot's, else
-  8 GiB.
+- **The AMI's devices** are the EBS devices its recorded mapping names, plus its root device
+  when no EBS entry names it: an AMI whose mapping holds only instance store or `NoDevice`
+  entries still has a root volume. The root device is `RootDeviceName`, else `/dev/sda1`, as
+  [DescribeImages reports](#an-ami-reports-its-architecture-platform-and-root-device) it. A
+  size is the device's, else its snapshot's, else 8 GiB.
 - **No snapshot is recorded on the volume**, just as none is recorded on a synthesized root
   volume.
 

@@ -505,10 +505,13 @@ func ec2ResolveSnapshotSizes(
 // the value is read too because a launch template recorded before #671 carries a size with no raw
 // string.
 //
-// The AMI's devices are its recorded mapping, or its root device alone when it records none, as
-// [EC2Plugin.describeImages] reports them: RootDeviceName, else /dev/sda1. A device's size is the
-// mapping's, else its snapshot's, else the 8 GiB default, which is what a root volume a launch
-// synthesizes gets. The volume records no snapshot, as a synthesized root volume records none.
+// The AMI's devices are the EBS devices its recorded mapping names, plus its root device when no
+// EBS entry names it, because every AMI has a root volume: an AMI whose mapping holds only
+// ephemeral or NoDevice entries still has one. The root device is RootDeviceName, else
+// /dev/sda1, the name [EC2Plugin.describeImages] gives a root it reports for an AMI with no
+// recorded mapping. A device's size is the mapping's, else its snapshot's, else the 8 GiB
+// default, which is what a root volume a launch synthesizes gets. The volume records no
+// snapshot, as a synthesized root volume records none.
 func ec2InheritImageDevices(
 	mappings []EC2BlockDeviceMapping,
 	img EC2Image,
@@ -539,11 +542,11 @@ func ec2InheritImageDevices(
 			devices[bdm.DeviceName] = device(bdm)
 		}
 	}
-	if len(img.BlockDeviceMappings) == 0 {
-		root := img.RootDeviceName
-		if root == "" {
-			root = ec2RootDeviceSDA1
-		}
+	root := img.RootDeviceName
+	if root == "" {
+		root = ec2RootDeviceSDA1
+	}
+	if _, mapped := devices[root]; !mapped {
 		devices[root] = device(EC2BlockDeviceMapping{DeviceName: root, SnapshotID: img.SnapshotID})
 	}
 	out := make([]EC2BlockDeviceMapping, len(mappings))
