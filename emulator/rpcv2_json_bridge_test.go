@@ -8,6 +8,7 @@ import (
 	"math"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -638,4 +639,78 @@ func TestRPCV2Bridge_RouteRequestRefusesATarget(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, []byte{0xa0}, resp.Body)
 	assert.Equal(t, 1, spy.calls)
+}
+
+// TestRPCV2Bridge_PathAloneNamesTheOperation sends an Action parameter naming DeleteProject beside a
+// ListProjects RPC v2 path. RPC v2 CBOR names its operation in the path and nowhere else, so the
+// project is listed, not deleted.
+func TestRPCV2Bridge_PathAloneNamesTheOperation(t *testing.T) {
+	t.Parallel()
+	ts := emulator.StartTestServer(t)
+	rpcv2OK(t, ts, "codebuild", "CreateProject", cmap(
+		kv("name", "kept"), kv("serviceRole", "arn:aws:iam::123456789012:role/build"),
+		kv("source", cmap(kv("type", "NO_SOURCE"), kv("buildspec", "version: 0.2"))),
+		kv("artifacts", cmap(kv("type", "NO_ARTIFACTS"))),
+		kv("environment", cmap(kv("type", "LINUX_CONTAINER"), kv("image", "aws/codebuild/standard:7.0"),
+			kv("computeType", "BUILD_GENERAL1_SMALL"))),
+	))
+	body, err := emulator.CBOREncodeForTest(cmap(kv("name", "kept")))
+	require.NoError(t, err)
+
+	resp, raw := rpcv2Raw(t, ts, "/service/CodeBuild_20161006/operation/ListProjects?Action=DeleteProject",
+		map[string]string{"Smithy-Protocol": "rpc-v2-cbor", "Content-Type": "application/cbor"}, body)
+	require.Equal(t, http.StatusOK, resp.StatusCode, "%x", raw)
+	decoded, err := emulator.CBORDecodeForTest(raw)
+	require.NoError(t, err)
+	doc, ok := decoded.(map[string]any)
+	require.True(t, ok, "got %T", decoded)
+	assert.Equal(t, []any{"kept"}, doc["projects"], "the path's ListProjects answers")
+
+	projects := rpcv2OK(t, ts, "codebuild", "BatchGetProjects", cmap(kv("names", []any{"kept"})))
+	assert.Len(t, projects["projects"], 1, "the Action parameter's DeleteProject must not have run")
+}
+
+// TestRPCV2Bridge_AuthorizesThePathsOperation drives each bridged service over CBOR as a session
+// allowed one read per service, under each service's published prefix (tag:, not tagging:). The
+// allowed read is served; an operation the policy does not allow is refused in CBOR, including
+// one an Action parameter names beside an allowed path, because the action decided is the path's.
+func TestRPCV2Bridge_AuthorizesThePathsOperation(t *testing.T) {
+	t.Parallel()
+	ts := emulator.StartTestServer(t)
+	key := tsAdminSession(t, ts, url.Values{"Policy": {`{"Version":"2012-10-17","Statement":[
+		{"Effect":"Allow","Action":["servicediscovery:ListNamespaces","codebuild:ListProjects",
+		"codedeploy:ListApplications","codepipeline:ListPipelines","tag:GetResources",
+		"health:DescribeEvents"],"Resource":"*"}]}`}})
+
+	call := func(plugin, path string) (*http.Response, map[string]any) {
+		t.Helper()
+		resp, raw := rpcv2Raw(t, ts, path, map[string]string{
+			"Smithy-Protocol": "rpc-v2-cbor", "Content-Type": "application/cbor",
+			"Authorization": trustAuthHeader(key, plugin),
+		}, []byte{0xa0})
+		decoded, err := emulator.CBORDecodeForTest(raw)
+		require.NoError(t, err, "%s: %x", path, raw)
+		doc, ok := decoded.(map[string]any)
+		require.True(t, ok, "%s answered a CBOR %T", path, decoded)
+		return resp, doc
+	}
+	for _, tc := range []struct{ plugin, allowed, denied string }{
+		{"servicediscovery", "ListNamespaces", "ListServices"},
+		{"codebuild", "ListProjects", "ListReportGroups"},
+		{"codedeploy", "ListApplications", "ListDeploymentConfigs"},
+		{"codepipeline", "ListPipelines", "ListWebhooks"},
+		{"tagging", "GetResources", "GetTagKeys"},
+		{"health", "DescribeEvents", "DescribeEntityAggregates"},
+	} {
+		prefix := "/service/" + rpcv2ServiceNames[tc.plugin] + "/operation/"
+		resp, doc := call(tc.plugin, prefix+tc.allowed)
+		assert.Equal(t, http.StatusOK, resp.StatusCode, "%s %s: %v", tc.plugin, tc.allowed, doc)
+
+		for _, path := range []string{prefix + tc.denied, prefix + tc.denied + "?Action=" + tc.allowed} {
+			resp, doc = call(tc.plugin, path)
+			assert.Equal(t, http.StatusForbidden, resp.StatusCode, "%s: %v", path, doc)
+			assert.Equal(t, "application/cbor", resp.Header.Get("Content-Type"), path)
+			assert.Contains(t, doc["__type"], "AccessDenied", path)
+		}
+	}
 }

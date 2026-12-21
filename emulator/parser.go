@@ -143,8 +143,21 @@ func ParseAWSRequest(r *http.Request) (*AWSRequest, *RequestContext, error) {
 	// ran another: "DELETE /schedules/nightly?Action=GetSchedule" would be authorized as
 	// scheduler:GetSchedule and delete the schedule (#1787). resolveOperationName names the request
 	// from its method and path below, and an unresolvable one stays the verb.
+	//
+	// An RPC v2 CBOR request names its operation in the path and nowhere else, so an Action
+	// parameter beside the path is ignored for the same reason: honoring
+	// "/service/CodeBuild_20161006/operation/ListProjects?Action=DeleteProject" would delete a
+	// project the caller asked to list. A target beside the path is refused outright
+	// ([rpcV2CBORTargetConflict]).
+	protocol := detectWireProtocol(r)
 	operation := r.Method
-	if !isRESTProtocolService(service) {
+	switch {
+	case isRESTProtocolService(service):
+	case protocol == WireRPCV2CBOR:
+		if op := extractOperationFromPath(r.URL.Path); op != "" {
+			operation = op
+		}
+	default:
 		operation = extractOperation(target, params, r.Method, r.URL.Path)
 	}
 	region := extractRegion(host, authHeader)
@@ -161,7 +174,7 @@ func ParseAWSRequest(r *http.Request) (*AWSRequest, *RequestContext, error) {
 		// — authorization, fault injection, the plugin, and the error serializer —
 		// agrees about what the caller sent. Both are pure reads of r's headers and
 		// path, so they cost nothing on the query path that ignores them (#757).
-		Protocol:  detectWireProtocol(r),
+		Protocol:  protocol,
 		QueryMode: detectQueryMode(r),
 	}
 
