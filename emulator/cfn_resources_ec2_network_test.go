@@ -867,6 +867,77 @@ func TestCFN_NetworkControlsRenamedLogicalIDs(t *testing.T) {
 	assert.Len(t, cfnNetACLs(t, ts, vpc), 1)
 }
 
+// TestCFN_SharedPhysicalIDsOfOtherTypesAreDeleted pins that only a converging type's resource is
+// kept for another logical ID holding its physical ID. Two record sets of one name have the same
+// physical ID, the name, and are two resources: removing one deletes it, after an update and in a
+// failed update's rollback.
+func TestCFN_SharedPhysicalIDsOfOtherTypesAreDeleted(t *testing.T) {
+	d, _, _, _ := newSweepDeployer(t)
+	ctx := context.Background()
+	template := func(zone string, aaaa bool, bad bool) string {
+		res := map[string]interface{}{
+			"Zone": map[string]interface{}{"Type": "AWS::Route53::HostedZone", "Properties": map[string]interface{}{"Name": zone}},
+			"WebA": map[string]interface{}{"Type": "AWS::Route53::RecordSet", "Properties": map[string]interface{}{
+				"HostedZoneId": cfnRef("Zone"), "Name": "www." + zone, "Type": "A", "TTL": "60",
+				"ResourceRecords": []interface{}{"192.0.2.1"}}},
+		}
+		if aaaa {
+			res["WebAAAA"] = map[string]interface{}{"Type": "AWS::Route53::RecordSet", "Properties": map[string]interface{}{
+				"HostedZoneId": cfnRef("Zone"), "Name": "www." + zone, "Type": "AAAA", "TTL": "60",
+				"ResourceRecords": []interface{}{"2001:db8::1"}}}
+		}
+		if bad {
+			res["Bad"] = map[string]interface{}{"Type": "AWS::S3::Bucket", "Properties": map[string]interface{}{"BucketName": "Not_A_Valid_Bucket"}}
+		}
+		body, err := json.Marshal(map[string]interface{}{"Resources": res})
+		require.NoError(t, err)
+		return string(body)
+	}
+	types := func(t *testing.T, result *emulator.DeployResult, zone string) []string {
+		t.Helper()
+		resp, err := d.DispatchForTest(ctx, &emulator.AWSRequest{Service: "route53", HTTPMethod: http.MethodGet,
+			Path:    "/2013-04-01/hostedzone/" + resourceByLogicalID(t, result, "Zone").PhysicalID + "/rrset",
+			Headers: map[string]string{}, Params: map[string]string{}}, "probe")
+		require.NoError(t, err)
+		var doc struct {
+			Sets []struct {
+				Name string `xml:"Name"`
+				Type string `xml:"Type"`
+			} `xml:"ResourceRecordSets>ResourceRecordSet"`
+		}
+		require.NoError(t, xml.Unmarshal(resp.Body, &doc), string(resp.Body))
+		var out []string
+		for _, rs := range doc.Sets {
+			if strings.TrimSuffix(rs.Name, ".") == "www."+zone {
+				out = append(out, rs.Type)
+			}
+		}
+		return out
+	}
+
+	t.Run("removed by an update", func(t *testing.T) {
+		const zone = "removed.example.com"
+		created, err := d.Deploy(ctx, template(zone, true, false), "rrset-removed", nil)
+		require.NoError(t, err)
+		requireNoResourceErrors(t, created)
+		require.ElementsMatch(t, []string{"A", "AAAA"}, types(t, created, zone))
+		updated, err := d.UpdateStack(ctx, template(zone, false, false), "rrset-removed", nil, emulator.CFNDeployOptions{})
+		require.NoError(t, err)
+		require.Equal(t, "UPDATE_COMPLETE", updated.Status, updated.StatusReason)
+		assert.Equal(t, []string{"A"}, types(t, updated, zone), "the removed AAAA record set is deleted")
+	})
+	t.Run("created by a failed update", func(t *testing.T) {
+		const zone = "rolledback.example.com"
+		created, err := d.Deploy(ctx, template(zone, false, false), "rrset-rollback", nil)
+		require.NoError(t, err)
+		requireNoResourceErrors(t, created)
+		failed, err := d.UpdateStack(ctx, template(zone, true, true), "rrset-rollback", nil, emulator.CFNDeployOptions{})
+		require.NoError(t, err)
+		require.Equal(t, "UPDATE_ROLLBACK_COMPLETE", failed.Status, failed.StatusReason)
+		assert.Equal(t, []string{"A"}, types(t, created, zone), "the rollback deletes the AAAA record set it created")
+	})
+}
+
 // TestCFN_NetworkControlsStubRecords reproduces a stack an earlier build deployed in lenient mode,
 // before it emulated these types: each was recorded as a generic stub, whose physical ID is its
 // logical ID and whose only trace is a cfn_stub record. Deleting such a stack removes the stub

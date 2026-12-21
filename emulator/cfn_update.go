@@ -546,12 +546,22 @@ func (d *StackDeployer) deleteSuperseded(
 	return deletions, strings.Join(reasons, "; ")
 }
 
+// cfnConvergingCreateTypes are the types whose create converges on an identical resource that
+// already exists, answering its physical ID: AssociateDhcpOptions with the set a VPC already uses,
+// and CreateNetworkAclEntry with a rule identical to one the ACL holds (#1735). Only for these can
+// two logical IDs hold one resource, which [cfnNotHeldElsewhere] guards. Each one's physical ID
+// names its parent too, so it identifies the resource alone; most types' do not — a record set's
+// name, a stage's or a Glue table's is unique only inside its zone, API or database — and two
+// resources of such a type sharing a physical ID are two resources.
+var cfnConvergingCreateTypes = map[string]bool{ //nolint:gochecknoglobals // immutable lookup table
+	"AWS::EC2::NetworkAclEntry":           true,
+	"AWS::EC2::VPCDHCPOptionsAssociation": true,
+}
+
 // cfnNotHeldElsewhere returns the resources of superseded that no resource of live holds under
-// another logical ID: one of the same type with the same physical ID, ARN and identifying metadata
-// (cfnIdentityMetadata). A create that converges on what already exists gives a renamed logical ID
-// the old one's physical ID — AssociateDhcpOptions with the set a VPC already uses,
-// CreateNetworkAclEntry with a rule identical to one the ACL holds — and deleting the old logical
-// ID's resource would then delete the one the stack still holds (#1735).
+// another logical ID. A [cfnConvergingCreateTypes] type's create gives a renamed logical ID the
+// old one's physical ID, and deleting the old logical ID's resource would then delete the one the
+// stack still holds.
 func cfnNotHeldElsewhere(superseded, live []DeployedResource) []DeployedResource {
 	out := superseded[:0:0]
 	for _, r := range superseded {
@@ -562,20 +572,14 @@ func cfnNotHeldElsewhere(superseded, live []DeployedResource) []DeployedResource
 	return out
 }
 
-// cfnHeldElsewhere reports whether a resource of live other than r's own logical ID is r's resource.
+// cfnHeldElsewhere reports whether r is of a [cfnConvergingCreateTypes] type and a resource of live
+// under another logical ID holds its physical ID.
 func cfnHeldElsewhere(r DeployedResource, live []DeployedResource) bool {
-	if r.PhysicalID == "" {
+	if r.PhysicalID == "" || !cfnConvergingCreateTypes[r.Type] {
 		return false
 	}
 	for _, l := range live {
-		if l.LogicalID == r.LogicalID || l.Error != "" || l.Type != r.Type || l.PhysicalID != r.PhysicalID || l.ARN != r.ARN {
-			continue
-		}
-		same := true
-		for _, key := range cfnIdentityMetadata[r.Type] {
-			same = same && cfnRefMetadata(l, key) == cfnRefMetadata(r, key)
-		}
-		if same {
+		if l.LogicalID != r.LogicalID && l.Error == "" && l.Type == r.Type && l.PhysicalID == r.PhysicalID {
 			return true
 		}
 	}
