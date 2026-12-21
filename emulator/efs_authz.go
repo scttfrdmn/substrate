@@ -50,8 +50,16 @@ func efsAuthzResourceARN(req *AWSRequest, region, acct string) string {
 		// does not decode is refused before any resource is decided ([efsAuthzUnreadableBodyError]);
 		// one naming no file system is refused by the handler with BadRequest before it creates
 		// anything, so the "*" it is decided against authorizes nothing.
+		//
+		// The member may be the file system's ARN. One naming this region and account is read as
+		// its ID ([efsFileSystemID]), so a statement on the file system's ARN applies however the
+		// request spells it. Any other ARN is decided as itself, the resource it names; the
+		// handler answers it FileSystemNotFound, creating nothing.
 		if fs, _ := efsAuthzCreateFileSystemID(req); fs != "" {
-			return fileSystem(fs)
+			if id, local := efsFileSystemID(fs, region, acct); local {
+				return fileSystem(id)
+			}
+			return fs
 		}
 	case "DescribeAccessPoints":
 		if id == "" {

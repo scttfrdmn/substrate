@@ -650,6 +650,41 @@ func TestCheckAccess_DecidesTheActionAWSAuthorizes(t *testing.T) {
 			wantDenied: "elasticfilesystem:CreateMountTarget",
 		},
 		{
+			name:       "an access point naming its file system by ARN is decided against it",
+			service:    "efs",
+			statements: allowAllAnd(stmt("Deny", []string{fsARN}, "elasticfilesystem:CreateAccessPoint")),
+			req: wireReq(http.MethodPost, "elasticfilesystem.us-east-1.amazonaws.com",
+				"/2015-02-01/access-points", `{"FileSystemId":"`+fsARN+`"}`, nil),
+			wantDenied: "elasticfilesystem:CreateAccessPoint",
+		},
+		{
+			name:       "a mount target naming its file system by ARN is decided against it",
+			service:    "efs",
+			statements: allowAllAnd(stmt("Deny", []string{fsARN}, "elasticfilesystem:CreateMountTarget")),
+			req: wireReq(http.MethodPost, "elasticfilesystem.us-east-1.amazonaws.com",
+				"/2015-02-01/mount-targets", `{"FileSystemId":"`+fsARN+`","SubnetId":"subnet-1"}`, nil),
+			wantDenied: "elasticfilesystem:CreateMountTarget",
+		},
+		{
+			// Another account's ARN is the resource the request names, not this account's file
+			// system of the same ID, so a grant on the local file system does not reach it.
+			name:       "an ARN in another account is not read as this account's file system",
+			service:    "efs",
+			statements: []emulator.PolicyStatement{stmt("Allow", []string{fsARN}, "elasticfilesystem:CreateAccessPoint")},
+			req: wireReq(http.MethodPost, "elasticfilesystem.us-east-1.amazonaws.com", "/2015-02-01/access-points",
+				`{"FileSystemId":"arn:aws:elasticfilesystem:us-east-1:210987654321:file-system/fs-0123456789abcdef0"}`, nil),
+			wantDenied: "elasticfilesystem:CreateAccessPoint",
+		},
+		{
+			name:    "and a Deny on that ARN applies to it",
+			service: "efs",
+			statements: allowAllAnd(stmt("Deny",
+				[]string{"arn:aws:elasticfilesystem:us-east-1:210987654321:file-system/*"}, "elasticfilesystem:CreateMountTarget")),
+			req: wireReq(http.MethodPost, "elasticfilesystem.us-east-1.amazonaws.com", "/2015-02-01/mount-targets",
+				`{"FileSystemId":"arn:aws:elasticfilesystem:us-east-1:210987654321:file-system/fs-0123456789abcdef0"}`, nil),
+			wantDenied: "elasticfilesystem:CreateMountTarget",
+		},
+		{
 			name:       "an EFS create whose body does not decode is refused",
 			service:    "efs",
 			statements: allowAllAnd(),

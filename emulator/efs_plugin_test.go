@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -589,5 +590,95 @@ func TestEFSPlugin_DescribeMountTargetsByAccessPoint(t *testing.T) {
 				t.Fatalf("mount targets %v, want %v", got, tt.wantIDs)
 			}
 		})
+	}
+}
+
+// A create names its file system by ID or by ARN, as the FileSystemId shape allows, and is
+// refused FileSystemNotFound when neither names a file system in the caller's account and region.
+func TestEFSPlugin_CreateNamesItsFileSystemByIDOrARN(t *testing.T) {
+	ts := newEFSTestServer(t)
+
+	resp := efsRequest(t, ts, http.MethodPost, "/2015-02-01/file-systems", map[string]any{"CreationToken": "by-arn"})
+	var fs struct {
+		FileSystemID  string `json:"FileSystemId"`
+		FileSystemArn string `json:"FileSystemArn"`
+	}
+	if err := json.Unmarshal(efsBody(t, resp), &fs); err != nil {
+		t.Fatalf("decode fs: %v", err)
+	}
+	if fs.FileSystemID == "" || fs.FileSystemArn == "" {
+		t.Fatalf("file system without an ID or ARN: %+v", fs)
+	}
+	region, account := "", ""
+	if parts := strings.Split(fs.FileSystemArn, ":"); len(parts) == 6 {
+		region, account = parts[3], parts[4]
+	}
+	otherRegion := strings.Replace(fs.FileSystemArn, ":"+region+":", ":eu-west-1:", 1)
+	otherAccount := strings.Replace(fs.FileSystemArn, ":"+account+":", ":210987654321:", 1)
+	notAFileSystem := strings.Replace(fs.FileSystemArn, ":file-system/", ":access-point/", 1)
+
+	tests := []struct {
+		name     string
+		path     string
+		value    string
+		wantCode int
+	}{
+		{"an access point names it by ARN", "/2015-02-01/access-points", fs.FileSystemArn, http.StatusOK},
+		{"a mount target names it by ARN", "/2015-02-01/mount-targets", fs.FileSystemArn, http.StatusOK},
+		{"an access point on an absent file system", "/2015-02-01/access-points", "fs-0fedcba9876543210", http.StatusNotFound},
+		{"a mount target on an absent file system", "/2015-02-01/mount-targets", "fs-0fedcba9876543210", http.StatusNotFound},
+		{"an ARN in another region", "/2015-02-01/access-points", otherRegion, http.StatusNotFound},
+		{"an ARN in another account", "/2015-02-01/mount-targets", otherAccount, http.StatusNotFound},
+		{"an ARN naming something else", "/2015-02-01/access-points", notAFileSystem, http.StatusNotFound},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			r := efsRequest(t, ts, http.MethodPost, tt.path, map[string]any{"FileSystemId": tt.value, "SubnetId": "subnet-1"})
+			body := efsBody(t, r)
+			if r.StatusCode != tt.wantCode {
+				t.Fatalf("status %d, want %d: %s", r.StatusCode, tt.wantCode, body)
+			}
+			if tt.wantCode != http.StatusOK {
+				if !bytes.Contains(body, []byte("FileSystemNotFound")) {
+					t.Fatalf("want FileSystemNotFound, got %s", body)
+				}
+				return
+			}
+			var out struct {
+				FileSystemID string `json:"FileSystemId"`
+			}
+			if err := json.Unmarshal(body, &out); err != nil {
+				t.Fatalf("decode: %v", err)
+			}
+			if out.FileSystemID != fs.FileSystemID {
+				t.Fatalf("FileSystemId %q, want the ID %q", out.FileSystemID, fs.FileSystemID)
+			}
+		})
+	}
+
+	// The mount target created by ARN is indexed and counted under the file system's ID.
+	r := efsRequest(t, ts, http.MethodGet, "/2015-02-01/mount-targets?FileSystemId="+fs.FileSystemID, nil)
+	var listed struct {
+		MountTargets []struct {
+			FileSystemID string `json:"FileSystemId"`
+		} `json:"MountTargets"`
+	}
+	if err := json.Unmarshal(efsBody(t, r), &listed); err != nil {
+		t.Fatalf("decode list: %v", err)
+	}
+	if len(listed.MountTargets) != 1 {
+		t.Fatalf("mount targets under %s: %d, want 1", fs.FileSystemID, len(listed.MountTargets))
+	}
+	r = efsRequest(t, ts, http.MethodGet, "/2015-02-01/file-systems/"+fs.FileSystemID, nil)
+	var described struct {
+		FileSystems []struct {
+			NumberOfMountTargets int `json:"NumberOfMountTargets"`
+		} `json:"FileSystems"`
+	}
+	if err := json.Unmarshal(efsBody(t, r), &described); err != nil {
+		t.Fatalf("decode fs: %v", err)
+	}
+	if len(described.FileSystems) != 1 || described.FileSystems[0].NumberOfMountTargets != 1 {
+		t.Fatalf("NumberOfMountTargets: %+v, want 1", described.FileSystems)
 	}
 }

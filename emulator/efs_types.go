@@ -175,6 +175,35 @@ func decodeEFSBody(body []byte, v any) error {
 	return nil
 }
 
+// efsFileSystemID returns the file-system ID a FileSystemId member names, which the API accepts
+// as an ID or as the file system's ARN: the FileSystemId shape's pattern is
+// ^(arn:aws[-a-z]*:elasticfilesystem:[0-9a-z-:]+:file-system/fs-[0-9a-f]{8,40}|fs-[0-9a-f]{8,40})$.
+// An ARN resolves to its ID only when it is the ARN substrate gives a file system in region and
+// account; local is false for one naming another region or account, or not naming a file system,
+// because no file system the request can reach has it. AWS answers such a value FileSystemNotFound,
+// "Returned if the specified FileSystemId value doesn't exist in the requester's Amazon Web Services
+// account".
+//
+// The handlers and authorization ([efsAuthzResourceARN]) both read a create's file system with it,
+// so the file system a create is authorized against is the one it is created on.
+func efsFileSystemID(value, region, account string) (id string, local bool) {
+	rest, isARN := strings.CutPrefix(value, "arn:")
+	if !isARN {
+		return value, true
+	}
+	// {partition}:elasticfilesystem:{region}:{account}:file-system/{id}
+	parts := strings.SplitN(rest, ":", 5)
+	if len(parts) != 5 || parts[0] != "aws" || parts[1] != "elasticfilesystem" ||
+		parts[2] != region || parts[3] != account {
+		return "", false
+	}
+	id, ok := strings.CutPrefix(parts[4], "file-system/")
+	if !ok || id == "" || strings.Contains(id, "/") {
+		return "", false
+	}
+	return id, true
+}
+
 // parseEFSOperation maps an HTTP method and URL path to an EFS operation name
 // and optional resource ID. It is the EFS equivalent of parseRoute53Operation.
 func parseEFSOperation(method, path string) (op, resourceID string) {
