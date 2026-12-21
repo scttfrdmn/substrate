@@ -59,8 +59,8 @@ type EC2Plugin struct {
 
 	// igwMu serializes every read-check-write of an internet gateway's attachments (#1554):
 	// AttachInternetGateway, DetachInternetGateway, DeleteInternetGateway, DeleteVpc's
-	// dependency check, and AssociateRouteTable's check that an edge association's gateway is
-	// attached (#1736). A tag write naming a gateway takes it too ([EC2Plugin.lockTagWrite]).
+	// dependency check, and AssociateRouteTable's and ReplaceRouteTableAssociation's check that
+	// an edge association's gateway is attached (#1736). A tag write naming a gateway takes it too ([EC2Plugin.lockTagWrite]).
 	// Where both locks are held, igwMu is taken first.
 	igwMu sync.Mutex
 
@@ -3291,9 +3291,14 @@ func (p *EC2Plugin) replaceRoute(reqCtx *RequestContext, req *AWSRequest) (*AWSR
 
 // replaceRouteTableAssociation repoints an existing subnet, gateway or main association to a
 // different route table, returning a new association ID (matching AWS, which
-// allocates a fresh rtbassoc-* on replacement). It runs under sgMu, as every route table write
-// does.
+// allocates a fresh rtbassoc-* on replacement). The association stays in its VPC; see
+// [EC2Plugin.checkRouteTableAssociationMove]. It holds igwMu and then sgMu, as
+// [EC2Plugin.associateRouteTable] does: an edge association's gateway is checked and the
+// association written with no DetachInternetGateway between them. igwMu is taken before the
+// association is found, since the lock order puts it first.
 func (p *EC2Plugin) replaceRouteTableAssociation(reqCtx *RequestContext, req *AWSRequest) (*AWSResponse, error) {
+	p.igwMu.Lock()
+	defer p.igwMu.Unlock()
 	p.sgMu.Lock()
 	defer p.sgMu.Unlock()
 	assocID := req.Params["AssociationId"]
@@ -3319,7 +3324,7 @@ func (p *EC2Plugin) replaceRouteTableAssociation(reqCtx *RequestContext, req *AW
 	// Locate the existing association, capturing its subnet/main flag and the key of the
 	// route table holding it. Nothing is written until the association resolves too.
 	var moved EC2RTAssociation
-	var sourceKey string
+	var sourceKey, sourceVPC string
 	var sourceAssocs []EC2RTAssociation
 	found := false
 	for _, k := range allKeys {
@@ -3344,12 +3349,19 @@ func (p *EC2Plugin) replaceRouteTableAssociation(reqCtx *RequestContext, req *AW
 			}
 		}
 		if found {
-			sourceKey, sourceAssocs = k, remaining
+			sourceKey, sourceVPC, sourceAssocs = k, rtb.VPCID, remaining
 			break
 		}
 	}
 	if !found {
 		return nil, ec2RouteTableAssociationIDKind.notFoundError(assocID)
+	}
+	var target EC2RouteTable
+	if unmarshalErr := json.Unmarshal(data, &target); unmarshalErr != nil {
+		return nil, fmt.Errorf("ec2 replaceRouteTableAssociation unmarshal: %w", unmarshalErr)
+	}
+	if err := p.checkRouteTableAssociationMove(context.Background(), reqCtx, moved, sourceVPC, target); err != nil {
+		return nil, err
 	}
 
 	// Detach from the source. Re-read rather than reuse the loop's copy only if the source
@@ -3377,10 +3389,6 @@ func (p *EC2Plugin) replaceRouteTableAssociation(reqCtx *RequestContext, req *AW
 	// detach above, so when the caller replaced an association with one on the same route
 	// table it still carries the old entry; sourceAssocs is that read minus the moved
 	// association, which is what the append must build on.
-	var target EC2RouteTable
-	if unmarshalErr := json.Unmarshal(data, &target); unmarshalErr != nil {
-		return nil, fmt.Errorf("ec2 replaceRouteTableAssociation unmarshal: %w", unmarshalErr)
-	}
 	if sourceKey == newKey {
 		target.Associations = sourceAssocs
 	}

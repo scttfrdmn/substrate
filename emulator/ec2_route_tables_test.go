@@ -480,6 +480,135 @@ func TestEC2_DisassociateRouteTable_RefusesTheMainAssociation(t *testing.T) {
 	ec2OK(t, ts, map[string]string{"Action": "DeleteRouteTable", "RouteTableId": main})
 }
 
+// ec2ReplaceWorld is two VPCs, A holding a subnet association, an edge association and the main
+// association, and B holding one route table.
+type ec2ReplaceWorld struct {
+	ts                                   *httptest.Server
+	state                                emulator.StateManager
+	vpcA, vpcB, rtbA, rtbA2, rtbB        string
+	mainA, igw, subnet                   string
+	subnetAssoc, gatewayAssoc, mainAssoc string
+}
+
+func newEC2ReplaceWorld(t *testing.T) ec2ReplaceWorld {
+	t.Helper()
+	state := emulator.NewMemoryStateManager()
+	ts := newEC2TestServerWithState(t, state)
+	w := ec2ReplaceWorld{ts: ts, state: state, vpcA: ec2CreateVPC(t, ts, "10.83.0.0/16"), vpcB: ec2CreateVPC(t, ts, "10.84.0.0/16")}
+	w.rtbA, w.rtbA2 = ec2CreateRouteTableID(t, ts, w.vpcA), ec2CreateRouteTableID(t, ts, w.vpcA)
+	w.rtbB = ec2CreateRouteTableID(t, ts, w.vpcB)
+	w.mainA = ec2MainRouteTableOf(t, ts, w.vpcA)
+	w.mainAssoc = ec2DescribeRouteTable(t, ts, w.mainA).Associations[0].ID
+	w.subnet = ec2CreateSubnetIn(t, ts, w.vpcA, "10.83.1.0/24")
+	w.igw = ec2AttachedIGW(t, ts, w.vpcA)
+	w.subnetAssoc = ec2AssociateRouteTable(t, ts, w.rtbA, map[string]string{"SubnetId": w.subnet})
+	w.gatewayAssoc = ec2AssociateRouteTable(t, ts, w.rtbA, map[string]string{"GatewayId": w.igw})
+	return w
+}
+
+// ec2AssociationIDsOf returns the association IDs rtbID holds.
+func ec2AssociationIDsOf(t *testing.T, ts *httptest.Server, rtbID string) []string {
+	t.Helper()
+	var ids []string
+	for _, a := range ec2DescribeRouteTable(t, ts, rtbID).Associations {
+		ids = append(ids, a.ID)
+	}
+	return ids
+}
+
+// TestEC2_ReplaceRouteTableAssociation_StaysInItsVPC pins that ReplaceRouteTableAssociation moves a
+// subnet, gateway or main association only to a route table in the association's own VPC, and that
+// a refused move leaves the association where it was.
+func TestEC2_ReplaceRouteTableAssociation_StaysInItsVPC(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name  string
+		assoc func(w ec2ReplaceWorld) (assocID, holder string)
+	}{
+		{"subnet", func(w ec2ReplaceWorld) (string, string) { return w.subnetAssoc, w.rtbA }},
+		{"gateway", func(w ec2ReplaceWorld) (string, string) { return w.gatewayAssoc, w.rtbA }},
+		{"main", func(w ec2ReplaceWorld) (string, string) { return w.mainAssoc, w.mainA }},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			w := newEC2ReplaceWorld(t)
+			assocID, holder := tc.assoc(w)
+			replace := func(rtbID string) map[string]string {
+				return map[string]string{"Action": "ReplaceRouteTableAssociation", "AssociationId": assocID, "RouteTableId": rtbID}
+			}
+
+			ec2RequireRefusalMessage(t, w.ts, replace(w.rtbB), "InvalidParameterValue",
+				"route table association "+assocID+" and route table "+w.rtbB+" belong to different networks")
+			assert.Contains(t, ec2AssociationIDsOf(t, w.ts, holder), assocID, "the refused move left the association in place")
+			assert.Empty(t, ec2AssociationIDsOf(t, w.ts, w.rtbB), "the refused move wrote nothing to the other VPC's table")
+
+			var moved struct {
+				ID string `xml:"newAssociationId"`
+			}
+			ec2FleetXML(t, w.ts, replace(w.rtbA2), &moved)
+			assert.Equal(t, []string{moved.ID}, ec2AssociationIDsOf(t, w.ts, w.rtbA2), "a move within the VPC succeeds")
+		})
+	}
+
+	// A gateway association, refused a move to another VPC's table, still holds only its own VPC's
+	// attachment: once disassociated, the gateway detaches.
+	w := newEC2ReplaceWorld(t)
+	ec2RequireRefusal(t, w.ts, map[string]string{
+		"Action": "ReplaceRouteTableAssociation", "AssociationId": w.gatewayAssoc, "RouteTableId": w.rtbB,
+	}, "InvalidParameterValue")
+	ec2OK(t, w.ts, map[string]string{"Action": "DisassociateRouteTable", "AssociationId": w.gatewayAssoc})
+	ec2OK(t, w.ts, map[string]string{"Action": "DetachInternetGateway", "InternetGatewayId": w.igw, "VpcId": w.vpcA})
+}
+
+// TestEC2_ReplaceRouteTableAssociation_ChecksARecordsOwnTarget pins the move check against records
+// an older build could write: a gateway association whose gateway is no longer attached to the VPC
+// is Gateway.NotAttached, and a subnet association held by a table in another VPC than the subnet's
+// moves only to a table in the subnet's VPC.
+func TestEC2_ReplaceRouteTableAssociation_ChecksARecordsOwnTarget(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	const scope = "123456789012/us-east-1/"
+	put := func(t *testing.T, state emulator.StateManager, key string, v any) {
+		t.Helper()
+		data, err := json.Marshal(v)
+		require.NoError(t, err)
+		require.NoError(t, state.Put(ctx, "ec2", key, data))
+	}
+
+	t.Run("detached gateway", func(t *testing.T) {
+		t.Parallel()
+		w := newEC2ReplaceWorld(t)
+		put(t, w.state, "igw:"+scope+w.igw, emulator.EC2InternetGateway{
+			InternetGatewayID: w.igw, AccountID: "123456789012", Region: "us-east-1",
+		})
+		ec2RequireRefusal(t, w.ts, map[string]string{
+			"Action": "ReplaceRouteTableAssociation", "AssociationId": w.gatewayAssoc, "RouteTableId": w.rtbA2,
+		}, "Gateway.NotAttached")
+		assert.Contains(t, ec2AssociationIDsOf(t, w.ts, w.rtbA), w.gatewayAssoc)
+	})
+
+	t.Run("subnet held across VPCs", func(t *testing.T) {
+		t.Parallel()
+		w := newEC2ReplaceWorld(t)
+		subnetB := ec2CreateSubnetIn(t, w.ts, w.vpcB, "10.84.1.0/24")
+		data, err := w.state.Get(ctx, "ec2", "rtb:"+scope+w.rtbA)
+		require.NoError(t, err)
+		var rtb emulator.EC2RouteTable
+		require.NoError(t, json.Unmarshal(data, &rtb))
+		const stale = "rtbassoc-0000000000000beef"
+		rtb.Associations = append(rtb.Associations, emulator.EC2RTAssociation{AssociationID: stale, SubnetID: subnetB, State: "associated"})
+		put(t, w.state, "rtb:"+scope+w.rtbA, rtb)
+
+		ec2RequireRefusalMessage(t, w.ts, map[string]string{
+			"Action": "ReplaceRouteTableAssociation", "AssociationId": stale, "RouteTableId": w.rtbA2,
+		}, "InvalidParameterValue", "route table association "+stale+" and route table "+w.rtbA2+" belong to different networks")
+		ec2OK(t, w.ts, map[string]string{"Action": "ReplaceRouteTableAssociation", "AssociationId": stale, "RouteTableId": w.rtbB})
+		assert.NotContains(t, ec2AssociationIDsOf(t, w.ts, w.rtbA), stale, "the move to the subnet's own VPC took the association")
+		assert.Len(t, ec2AssociationIDsOf(t, w.ts, w.rtbB), 1)
+	})
+}
+
 // TestCFN_SweepToleratesARemovedRouteTableAssociation pins that a stack whose
 // SubnetRouteTableAssociation was removed out of band still deletes: the disassociate answers
 // InvalidAssociationID.NotFound, which the sweep reads as already gone.
@@ -781,6 +910,9 @@ func TestEC2_RouteTable_StoreFaultsAreInternalErrors(t *testing.T) {
 		}},
 		{"disassociate, write", "Put", "rtb:", func(w world) map[string]string {
 			return map[string]string{"Action": "DisassociateRouteTable", "AssociationId": w.assoc}
+		}},
+		{"replace, subnet read", "Get", "subnet:", func(w world) map[string]string {
+			return map[string]string{"Action": "ReplaceRouteTableAssociation", "AssociationId": w.assoc, "RouteTableId": w.rtb}
 		}},
 		{"delete, read", "Get", "rtb:", func(w world) map[string]string {
 			return map[string]string{"Action": "DeleteRouteTable", "RouteTableId": w.rtb}

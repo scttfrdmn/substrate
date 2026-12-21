@@ -71,7 +71,7 @@ generated — so a new `case` in the switch has to be given a row by hand.
 | CancelSpotInstanceRequests | Moves each request to `cancelled` without terminating its instance; an unknown ID cancels nothing — see [Spot Instance requests](#spot-instance-requests) |
 | CreateRouteTable | `VpcId` is required and resolved ([Explicit resource IDs](#explicit-resource-ids)). The table is born with the VPC's local route and the `TagSpecification.N` tags scoped to `route-table`, and renders as `DescribeRouteTables` does — see [Route tables and associations](#route-tables-and-associations) |
 | AssociateRouteTable | Exactly one of `SubnetId` and `GatewayId`; the subnet or internet gateway is resolved, and a subnet or gateway that already has an association is `Resource.AlreadyAssociated`. Answers `associationState` — see [Route tables and associations](#route-tables-and-associations) |
-| ReplaceRouteTableAssociation | Both IDs resolve before anything is written: an unknown `RouteTableId` is refused through [the route-table kind](#explicit-resource-ids) and an `AssociationId` naming nothing answers `InvalidAssociationID.NotFound`/400 — the ordering #713 fixed, since the refusals used to sit after the source association had already been removed, so a bogus target destroyed the association it was asked to move. A fresh `rtbassoc-` is minted on replacement, matching AWS, and the subnet, gateway and main-table flag move with it |
+| ReplaceRouteTableAssociation | Both IDs resolve before anything is written: an unknown `RouteTableId` is refused through [the route-table kind](#explicit-resource-ids) and an `AssociationId` naming nothing answers `InvalidAssociationID.NotFound`/400, so a refused move leaves the association in place ([#713](https://github.com/scttfrdmn/substrate/issues/713)). An association moves only within its VPC — its subnet's, or the VPC of the table holding a gateway or main association: a table in another VPC is `InvalidParameterValue` / "route table association rtbassoc-… and route table rtb-… belong to different networks", EC2's observed answer, and an internet gateway no longer attached to the VPC is `Gateway.NotAttached` ([#1736](https://github.com/scttfrdmn/substrate/issues/1736)). A fresh `rtbassoc-` is minted on replacement, matching AWS, and the subnet, gateway and main-table flag move with it |
 | DisassociateRouteTable | `AssociationId` is resolved by scanning the region's route tables, and the matching association is removed, so the disassociation is visible through `DescribeRouteTables`. An `AssociationId` naming nothing is `InvalidAssociationID.NotFound` ([#1736](https://github.com/scttfrdmn/substrate/issues/1736)). The main-table association is `InvalidParameterValue` / "cannot disassociate the main route table association rtbassoc-…", EC2's observed answer; `ReplaceRouteTableAssociation` moves it to another table |
 | DescribeRouteTables | [Explicit resource IDs](#explicit-resource-ids); **all twenty** filters, and [filter names are checked](#one-rule-for-an-unrecognized-filter-name). Reports `ownerId`, `tagSet`, each route's `origin`, and each association's `routeTableId`, `gatewayId` and `associationState` — see [Route tables and associations](#route-tables-and-associations). Paginates on `MaxResults`/`NextToken`, over the published 5–**100** range — the ceiling two of its siblings do not share, see [One offset paginator, shared](#one-offset-paginator-shared) |
 | DeleteRouteTable | [Explicit resource IDs](#explicit-resource-ids). A table with any association, the main one included, is `DependencyViolation` ([#1736](https://github.com/scttfrdmn/substrate/issues/1736)) |
@@ -1505,6 +1505,16 @@ association with any route table is `Resource.AlreadyAssociated` / "the specifie
 route table rtb-… conflicts with an existing association", EC2's observed answer
 (hashicorp/terraform-provider-aws#38960); `ReplaceRouteTableAssociation` is the call that moves one.
 
+**`ReplaceRouteTableAssociation` keeps an association in its VPC.** The page changes "the route
+table associated with a given subnet, internet gateway, or virtual private gateway in a VPC", and
+its main association names "the new main route table" of "the VPC". A subnet association's VPC is
+its subnet's, and a gateway or main association's is that of the table holding it; a target table in
+another VPC is `InvalidParameterValue` / "route table association rtbassoc-… and route table rtb-…
+belong to different networks", EC2's observed answer to a subnet association's move
+(pulumi/pulumi-awsx#418); answering a gateway or main association the same way is substrate's
+reading. An internet gateway's association is checked as `AssociateRouteTable` checks one, under
+the same lock, so a gateway no longer attached to the VPC is `Gateway.NotAttached`.
+
 **`DeleteRouteTable` refuses a table with an association.** The page: "You must disassociate the
 route table from any subnets before you can delete it. You can't delete the main route table." Both
 are `DependencyViolation` / "The routeTable 'rtb-…' has dependencies and cannot be deleted.", EC2's
@@ -1522,7 +1532,8 @@ route table it was associated with can be deleted after it.
 **Compatibility.** `CreateRouteTable` naming no VPC, or a VPC that does not exist, a second
 association for one subnet, a `GatewayId` naming no gateway or one not attached to the table's VPC,
 detaching or deleting a gateway with an edge association, `DisassociateRouteTable` naming no
-association or the main one, and `DeleteRouteTable` on an associated table all succeeded before. A table created by `CreateRouteTable` now holds its
+association or the main one, `ReplaceRouteTableAssociation` moving an association to another VPC's
+table, and `DeleteRouteTable` on an associated table all succeeded before. A table created by `CreateRouteTable` now holds its
 VPC's local route, as AWS's does, so its `routeSet` is never empty and every route renders `origin`.
 
 ## Security groups on an instance

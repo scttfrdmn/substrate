@@ -544,6 +544,47 @@ func (p *EC2Plugin) checkRouteTableAssociationTarget(ctx context.Context, reqCtx
 	}
 }
 
+// checkRouteTableAssociationMove refuses a ReplaceRouteTableAssociation that would move an
+// association out of its VPC. API_ReplaceRouteTableAssociation changes "the route table associated
+// with a given subnet, internet gateway, or virtual private gateway in a VPC", and the main
+// association names "the new main route table" of "the VPC". An association's VPC is its subnet's,
+// for a subnet association, and otherwise the VPC of the table that holds it. A target table in
+// another VPC is InvalidParameterValue with EC2's observed wording, "route table association
+// rtbassoc-… and route table rtb-… belong to different networks" (pulumi/pulumi-awsx#418, from an
+// update of a subnet's association, which Terraform's provider makes through this operation);
+// applying it to a gateway or main association is substrate's reading. An internet gateway's
+// association is checked as [EC2Plugin.associateRouteTable] checks one, so a gateway no longer
+// attached to the table's VPC — which a record written before #1736 can carry — is
+// Gateway.NotAttached. The caller holds igwMu and then sgMu.
+func (p *EC2Plugin) checkRouteTableAssociationMove(ctx context.Context, reqCtx *RequestContext, moved EC2RTAssociation, sourceVPC string, target EC2RouteTable) error {
+	network := sourceVPC
+	if moved.SubnetID != "" {
+		data, err := p.state.Get(ctx, ec2Namespace, "subnet:"+reqCtx.AccountID+"/"+reqCtx.Region+"/"+moved.SubnetID)
+		if err != nil {
+			return fmt.Errorf("ec2 replaceRouteTableAssociation get subnet: %w", err)
+		}
+		if data != nil {
+			var subnet EC2Subnet
+			if err := json.Unmarshal(data, &subnet); err != nil {
+				return fmt.Errorf("ec2 replaceRouteTableAssociation unmarshal subnet: %w", err)
+			}
+			network = subnet.VPCID
+		}
+	}
+	if network != target.VPCID {
+		return &AWSError{
+			Code: "InvalidParameterValue",
+			Message: fmt.Sprintf("route table association %s and route table %s belong to different networks",
+				moved.AssociationID, target.RouteTableID),
+			HTTPStatus: http.StatusBadRequest,
+		}
+	}
+	if strings.HasPrefix(moved.GatewayID, ec2RouteGatewayIDKind.Prefix) {
+		return p.checkRouteTableAssociationTarget(ctx, reqCtx, target, "", moved.GatewayID)
+	}
+	return nil
+}
+
 // ec2VirtualPrivateGatewayPrefix is a virtual private gateway's ID prefix. Substrate stores no
 // virtual private gateways, so a GatewayId carrying it is stored unresolved.
 const ec2VirtualPrivateGatewayPrefix = "vgw-"
