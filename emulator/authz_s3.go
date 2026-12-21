@@ -145,9 +145,14 @@ func (a *AuthController) checkS3CopySource(reqCtx *RequestContext, req *AWSReque
 	if src.VersionID != "" {
 		action = "s3:GetObjectVersion"
 	}
-	condCtx := make(map[string]string, 4)
+	condCtx := make(map[string]string, 5)
 	a.authzTimeContext(condCtx, now, haveClock)
 	authzPrincipalContext(condCtx, reqCtx.Principal)
+	// The version read is the source's, so s3:VersionId reports it, as it does for a GET of
+	// that version (s3AuthzRequestContext).
+	if src.VersionID != "" {
+		condCtx[s3VersionIDCondKey] = src.VersionID
+	}
 	evalReq := EvaluationRequest{
 		Principal: reqCtx.Principal.ARN,
 		Action:    action,

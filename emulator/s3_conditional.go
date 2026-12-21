@@ -28,7 +28,9 @@ const s3KeyLockStripes = 64
 // boundary is a property of the state layer, not of this lock.
 //
 // Unconditional writes hold it too: a failed write's undo restores the snapshot it
-// took, which would orphan a version another writer committed in between.
+// took, which would orphan a version another writer committed in between. So do
+// DeleteObject, PutObjectAcl and the object tagging writes, which that undo would
+// otherwise revert after they had succeeded.
 type s3KeyMutex struct {
 	stripes [s3KeyLockStripes]sync.Mutex
 }

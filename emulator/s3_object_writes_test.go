@@ -509,3 +509,96 @@ func TestS3Writes_FailedACLWriteKeepsTheOldObject(t *testing.T) {
 	assert.Contains(t, acl.Body.String(), "http://acs.amazonaws.com/groups/global/AllUsers")
 	assert.NotContains(t, acl.Body.String(), "http://acs.amazonaws.com/groups/global/AuthenticatedUsers")
 }
+
+// s3PutProbeState runs onPut before each Put, so a test can observe what holds while a
+// handler writes a record.
+type s3PutProbeState struct {
+	emulator.StateManager
+	onPut func(namespace, key string)
+}
+
+func (s *s3PutProbeState) Put(ctx context.Context, namespace, key string, value []byte) error {
+	if s.onPut != nil {
+		s.onPut(namespace, key)
+	}
+	return s.StateManager.Put(ctx, namespace, key, value)
+}
+
+// TestS3Writes_FailedWriteDoesNotUndoAConcurrentACL fails a PutObject's last step while a
+// PutObjectAcl on the same key is in flight, and requires the ACL the PutObjectAcl answered
+// 200 for to be the one stored afterwards: the failed write's undo restores the ACL it read
+// before writing, so the PutObjectAcl must not run until that undo is done.
+func TestS3Writes_FailedWriteDoesNotUndoAConcurrentACL(t *testing.T) {
+	t.Parallel()
+	const bucket, key = "wrace-acl", "k"
+	bodies := &s3HookFs{Fs: afero.NewMemMapFs(), path: emulator.S3BodyPathForTest(bucket, key),
+		err: errors.New("injected fault")}
+	srv, _ := newS3TestServerWithPlugin(t, emulator.NewMemoryStateManager(), bodies)
+	require.Equal(t, http.StatusOK, s3Request(t, srv, http.MethodPut, "/"+bucket, nil,
+		map[string]string{"x-amz-object-ownership": "ObjectWriter"}).Code)
+	bodies.fired.Store(true)
+	first := s3Request(t, srv, http.MethodPut, "/"+bucket+"/"+key, []byte("first"),
+		map[string]string{"x-amz-acl": "public-read"})
+	require.Equal(t, http.StatusOK, first.Code, "%s", first.Body.String())
+
+	acl := make(chan *httptest.ResponseRecorder, 1)
+	bodies.hook = func() {
+		go func() {
+			acl <- s3Request(t, srv, http.MethodPut, "/"+bucket+"/"+key+"?acl", nil,
+				map[string]string{"x-amz-acl": "authenticated-read"})
+		}()
+	}
+	bodies.fired.Store(false)
+	failed := s3Request(t, srv, http.MethodPut, "/"+bucket+"/"+key, []byte("failed"), nil)
+	require.Equal(t, http.StatusInternalServerError, failed.Code, "%s", failed.Body.String())
+	w := <-acl
+	require.Equal(t, http.StatusOK, w.Code, "%s", w.Body.String())
+
+	got := s3Request(t, srv, http.MethodGet, "/"+bucket+"/"+key, nil, nil)
+	require.Equal(t, http.StatusOK, got.Code)
+	assert.Equal(t, "first", got.Body.String())
+	stored := s3Request(t, srv, http.MethodGet, "/"+bucket+"/"+key+"?acl", nil, nil)
+	require.Equal(t, http.StatusOK, stored.Code)
+	assert.Contains(t, stored.Body.String(), "http://acs.amazonaws.com/groups/global/AuthenticatedUsers",
+		"the acknowledged PutObjectAcl is the ACL stored")
+	assert.NotContains(t, stored.Body.String(), "http://acs.amazonaws.com/groups/global/AllUsers")
+}
+
+// TestS3Writes_ObjectRecordWritesHoldTheKeyLock requires every handler that writes a key's
+// object or ACL record to hold the key's lock while it writes, so none can land between a
+// failed write's reads and its undo.
+func TestS3Writes_ObjectRecordWritesHoldTheKeyLock(t *testing.T) {
+	t.Parallel()
+	const bucket, key = "wlock", "k"
+	state := &s3PutProbeState{StateManager: emulator.NewMemoryStateManager()}
+	srv, s3p := newS3TestServerWithPlugin(t, state, afero.NewMemMapFs())
+	require.Equal(t, http.StatusOK, s3Request(t, srv, http.MethodPut, "/"+bucket, nil,
+		map[string]string{"x-amz-object-ownership": "ObjectWriter"}).Code)
+
+	var held []bool
+	state.onPut = func(namespace, stateKey string) {
+		if namespace == "s3" && (stateKey == "object:"+bucket+"/"+key || stateKey == "object_acl:"+bucket+"/"+key) {
+			held = append(held, s3p.KeyLockHeldForTest(bucket, key))
+		}
+	}
+	for _, tc := range []struct {
+		name, method, path string
+		body               []byte
+		headers            map[string]string
+		want               int
+	}{
+		{"PutObject", http.MethodPut, "", []byte("body"), map[string]string{"x-amz-acl": "public-read"}, http.StatusOK},
+		{"PutObjectAcl", http.MethodPut, "?acl", nil, map[string]string{"x-amz-acl": "authenticated-read"}, http.StatusOK},
+		{"PutObjectTagging", http.MethodPut, "?tagging",
+			[]byte(`<Tagging><TagSet><Tag><Key>a</Key><Value>b</Value></Tag></TagSet></Tagging>`), nil, http.StatusOK},
+		{"DeleteObjectTagging", http.MethodDelete, "?tagging", nil, nil, http.StatusNoContent},
+	} {
+		held = nil
+		w := s3Request(t, srv, tc.method, "/"+bucket+"/"+key+tc.path, tc.body, tc.headers)
+		require.Equal(t, tc.want, w.Code, "%s: %s", tc.name, w.Body.String())
+		require.NotEmpty(t, held, "%s writes the key's records", tc.name)
+		for _, h := range held {
+			assert.True(t, h, "%s holds the key's lock while it writes", tc.name)
+		}
+	}
+}

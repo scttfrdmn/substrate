@@ -3693,6 +3693,10 @@ func (p *S3Plugin) getObjectACL(_ *RequestContext, _ *AWSRequest, bucket, key st
 // putObjectACL handles PUT /<bucket>/<key>?acl.
 func (p *S3Plugin) putObjectACL(_ *RequestContext, req *AWSRequest, bucket, key string) (*AWSResponse, error) {
 	ctx := context.Background()
+	// The key's lock, held as an object write holds it, so a failed write's undo, which
+	// restores the records it read, cannot revert this one ([s3KeyMutex]).
+	unlock := p.keyLocks.lock(bucket, key)
+	defer unlock()
 
 	// Verify object exists.
 	objKey := "object:" + bucket + "/" + key
@@ -4157,6 +4161,10 @@ func (p *S3Plugin) putObjectTagging(_ *RequestContext, req *AWSRequest, bucket, 
 		return s3ErrorResponse("MalformedXML", s3MalformedXMLMessage, http.StatusBadRequest), nil //nolint:nilerr // intentionally converted to S3 XML error response
 	}
 	ctx := context.Background()
+	// The key's lock, held as an object write holds it, so a failed write's undo, which
+	// restores the records it read, cannot revert this one ([s3KeyMutex]).
+	unlock := p.keyLocks.lock(bucket, key)
+	defer unlock()
 	stateKey := "object:" + bucket + "/" + key
 	data, err := p.state.Get(ctx, s3Namespace, stateKey)
 	if err != nil || data == nil {
@@ -4206,6 +4214,10 @@ func (p *S3Plugin) getObjectTagging(_ *RequestContext, _ *AWSRequest, bucket, ke
 
 func (p *S3Plugin) deleteObjectTagging(_ *RequestContext, _ *AWSRequest, bucket, key string) (*AWSResponse, error) {
 	ctx := context.Background()
+	// The key's lock, held as an object write holds it, so a failed write's undo, which
+	// restores the records it read, cannot revert this one ([s3KeyMutex]).
+	unlock := p.keyLocks.lock(bucket, key)
+	defer unlock()
 	stateKey := "object:" + bucket + "/" + key
 	data, err := p.state.Get(ctx, s3Namespace, stateKey)
 	if err != nil || data == nil {
