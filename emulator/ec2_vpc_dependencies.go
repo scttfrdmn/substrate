@@ -20,8 +20,8 @@ import (
 // Through v0.127.0 DeleteVpc removed the VPC record and nothing else, whatever it still held, so
 // a teardown that ran in the wrong order passed here and failed against AWS, and the subnets,
 // groups and route tables it left behind stayed listed. The check below covers every dependent
-// substrate stores, network interfaces (#1522) and VPC endpoints (#1718) among them; the ones it
-// does not store (peering connections, egress-only gateways) cannot block a delete here.
+// substrate stores, network interfaces (#1522), VPC endpoints (#1718) and VPC peering connections
+// (#1719) among them; egress-only gateways, which it does not store, cannot block a delete here.
 
 // ec2DependencyViolationError is DependencyViolation, the client-error table's code for "The
 // specified object has dependent resources." The message is that gloss's first sentence; no
