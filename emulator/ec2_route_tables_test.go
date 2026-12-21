@@ -165,7 +165,7 @@ func TestEC2_DescribeRouteTables_EveryFilterIsEvaluated(t *testing.T) {
 	vpcID := ec2CreateVPC(t, ts, "10.71.0.0/16")
 	main := ec2MainRouteTableOf(t, ts, vpcID)
 	subnet := ec2CreateSubnetIn(t, ts, vpcID, "10.71.1.0/24")
-	igw := ec2CreateIGW(t, ts)
+	igw := ec2AttachedIGW(t, ts, vpcID)
 	nat := ec2CreateNatGatewayID(t, ts)
 
 	var tagged struct {
@@ -254,7 +254,7 @@ func TestEC2_DescribeRouteTables_RendersEveryAssociation(t *testing.T) {
 	main := ec2MainRouteTableOf(t, ts, vpcID)
 	subnet := ec2CreateSubnetIn(t, ts, vpcID, "10.72.1.0/24")
 	rtb := ec2CreateRouteTableID(t, ts, vpcID)
-	igw := ec2CreateIGW(t, ts)
+	igw := ec2AttachedIGW(t, ts, vpcID)
 	subnetAssoc := ec2AssociateRouteTable(t, ts, rtb, map[string]string{"SubnetId": subnet})
 	gatewayAssoc := ec2AssociateRouteTable(t, ts, rtb, map[string]string{"GatewayId": igw})
 
@@ -308,7 +308,9 @@ func TestEC2_AssociateRouteTable_Refusals(t *testing.T) {
 	foreign := ec2CreateSubnetIn(t, ts, otherVPC, "10.74.1.0/24")
 	rtb := ec2CreateRouteTableID(t, ts, vpcID)
 	second := ec2CreateRouteTableID(t, ts, vpcID)
-	igw := ec2CreateIGW(t, ts)
+	igw := ec2AttachedIGW(t, ts, vpcID)
+	elsewhere := ec2AttachedIGW(t, ts, otherVPC)
+	detached := ec2CreateIGW(t, ts)
 	ec2AssociateRouteTable(t, ts, rtb, map[string]string{"SubnetId": subnet})
 	ec2AssociateRouteTable(t, ts, rtb, map[string]string{"GatewayId": igw})
 
@@ -338,6 +340,8 @@ func TestEC2_AssociateRouteTable_Refusals(t *testing.T) {
 		{"an upper-case internet gateway ID", assoc(second, "GatewayId", "igw-XYZ"), "InvalidGatewayID.NotFound"},
 		{"a NAT gateway is not an association target", assoc(second, "GatewayId", "nat-0abc"), "InvalidGatewayID.NotFound"},
 		{"a GatewayId naming no gateway kind", assoc(second, "GatewayId", "foo"), "InvalidGatewayID.NotFound"},
+		{"an internet gateway attached to another VPC", assoc(second, "GatewayId", elsewhere), "Gateway.NotAttached"},
+		{"an internet gateway attached to no VPC", assoc(second, "GatewayId", detached), "Gateway.NotAttached"},
 		{"a subnet already associated elsewhere", assoc(second, "SubnetId", subnet), "Resource.AlreadyAssociated"},
 		{"a subnet already associated here", assoc(rtb, "SubnetId", subnet), "Resource.AlreadyAssociated"},
 		{"a gateway already associated", assoc(second, "GatewayId", igw), "Resource.AlreadyAssociated"},
@@ -355,6 +359,82 @@ func TestEC2_AssociateRouteTable_Refusals(t *testing.T) {
 	// A virtual private gateway is stored unresolved, as a route to one is.
 	vgwAssoc := ec2AssociateRouteTable(t, ts, second, map[string]string{"GatewayId": "vgw-0123456789abcdef0"})
 	assert.Equal(t, []string{second}, ec2RouteTableIDsFor(t, ts, ec2Filter("association.route-table-association-id", vgwAssoc)))
+}
+
+// ec2AttachedIGW creates an internet gateway attached to vpcID and returns its ID.
+func ec2AttachedIGW(t *testing.T, ts *httptest.Server, vpcID string) string {
+	t.Helper()
+	igw := ec2CreateIGW(t, ts)
+	ec2OK(t, ts, map[string]string{"Action": "AttachInternetGateway", "InternetGatewayId": igw, "VpcId": vpcID})
+	return igw
+}
+
+// TestEC2_InternetGateway_EdgeAssociationHoldsTheGateway pins that a gateway a route table holds
+// an edge association with can be neither detached nor deleted until the association goes.
+func TestEC2_InternetGateway_EdgeAssociationHoldsTheGateway(t *testing.T) {
+	t.Parallel()
+	ts := newEC2TestServer(t)
+	vpcID := ec2CreateVPC(t, ts, "10.80.0.0/16")
+	rtb := ec2CreateRouteTableID(t, ts, vpcID)
+	igw := ec2AttachedIGW(t, ts, vpcID)
+	assocID := ec2AssociateRouteTable(t, ts, rtb, map[string]string{"GatewayId": igw})
+
+	detach := map[string]string{"Action": "DetachInternetGateway", "InternetGatewayId": igw, "VpcId": vpcID}
+	remove := map[string]string{"Action": "DeleteInternetGateway", "InternetGatewayId": igw}
+	ec2RequireRefusalMessage(t, ts, detach, "DependencyViolation", "The specified object has dependent resources.")
+	ec2RequireRefusal(t, ts, remove, "DependencyViolation")
+	assert.Equal(t, []string{igw}, ec2IGWAttachedTo(t, ts, vpcID), "the refused detach left the gateway attached")
+
+	ec2OK(t, ts, map[string]string{"Action": "DisassociateRouteTable", "AssociationId": assocID})
+	ec2OK(t, ts, detach)
+	ec2OK(t, ts, remove)
+}
+
+// ec2IGWAttachedTo returns the IDs of the internet gateways attached to vpcID.
+func ec2IGWAttachedTo(t *testing.T, ts *httptest.Server, vpcID string) []string {
+	t.Helper()
+	var doc struct {
+		IDs []string `xml:"internetGatewaySet>item>internetGatewayId"`
+	}
+	ec2FleetXML(t, ts, map[string]string{
+		"Action": "DescribeInternetGateways", "Filter.1.Name": "attachment.vpc-id", "Filter.1.Value.1": vpcID,
+	}, &doc)
+	return doc.IDs
+}
+
+// TestEC2_InternetGateway_ConcurrentAssociateAndDelete races an edge association against the
+// gateway's detach and delete. Whichever wins, no association is left naming a gateway that is
+// gone or detached.
+func TestEC2_InternetGateway_ConcurrentAssociateAndDelete(t *testing.T) {
+	t.Parallel()
+	ts := newEC2TestServer(t)
+	for i := range 8 {
+		vpcID := ec2CreateVPC(t, ts, "10."+strconv.Itoa(120+i)+".0.0/16")
+		rtb := ec2CreateRouteTableID(t, ts, vpcID)
+		igw := ec2AttachedIGW(t, ts, vpcID)
+		var wg sync.WaitGroup
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			resp := ec2Request(t, ts, map[string]string{"Action": "AssociateRouteTable", "RouteTableId": rtb, "GatewayId": igw})
+			resp.Body.Close() //nolint:errcheck
+		}()
+		go func() {
+			defer wg.Done()
+			for _, params := range []map[string]string{
+				{"Action": "DetachInternetGateway", "InternetGatewayId": igw, "VpcId": vpcID},
+				{"Action": "DeleteInternetGateway", "InternetGatewayId": igw},
+			} {
+				resp := ec2Request(t, ts, params)
+				resp.Body.Close() //nolint:errcheck
+			}
+		}()
+		wg.Wait()
+		associated := len(ec2DescribeRouteTable(t, ts, rtb).Associations) > 0
+		attached := slices.Contains(ec2IGWAttachedTo(t, ts, vpcID), igw)
+		assert.Equal(t, associated, attached,
+			"round %d: an association exists exactly when its gateway is still attached", i)
+	}
 }
 
 // TestEC2_DisassociateRouteTable_RefusesAnUnknownAssociation pins InvalidAssociationID.NotFound
@@ -646,7 +726,7 @@ func TestEC2_RouteTable_StoreFaultsAreInternalErrors(t *testing.T) {
 		ts                    *httptest.Server
 		state                 *eniFaultState
 		vpc, subnet, rtb, igw string
-		assoc, alloc          string
+		spare, assoc, alloc   string
 	}
 	build := func(t *testing.T) world {
 		t.Helper()
@@ -655,7 +735,8 @@ func TestEC2_RouteTable_StoreFaultsAreInternalErrors(t *testing.T) {
 		w := world{ts: ts, state: state, vpc: ec2CreateVPC(t, ts, "10.79.0.0/16")}
 		w.subnet = ec2CreateSubnetIn(t, ts, w.vpc, "10.79.1.0/24")
 		w.rtb = ec2CreateRouteTableID(t, ts, w.vpc)
-		w.igw = ec2CreateIGW(t, ts)
+		w.igw = ec2AttachedIGW(t, ts, w.vpc)
+		w.spare = ec2CreateIGW(t, ts)
 		w.assoc = ec2AssociateRouteTable(t, ts, w.rtb, map[string]string{"SubnetId": w.subnet})
 		var addr struct {
 			AllocationID string `xml:"allocationId"`
@@ -709,6 +790,12 @@ func TestEC2_RouteTable_StoreFaultsAreInternalErrors(t *testing.T) {
 		}},
 		{"delete subnet, association write", "Put", "rtb:", func(w world) map[string]string {
 			return map[string]string{"Action": "DeleteSubnet", "SubnetId": w.subnet}
+		}},
+		{"detach gateway, association scan", "List", "rtb:", func(w world) map[string]string {
+			return map[string]string{"Action": "DetachInternetGateway", "InternetGatewayId": w.igw, "VpcId": w.vpc}
+		}},
+		{"delete gateway, association scan", "List", "rtb:", func(w world) map[string]string {
+			return map[string]string{"Action": "DeleteInternetGateway", "InternetGatewayId": w.spare}
 		}},
 		{"create gateway, write", "Put", "igw:", func(world) map[string]string {
 			return map[string]string{"Action": "CreateInternetGateway"}

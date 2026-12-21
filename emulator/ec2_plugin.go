@@ -58,8 +58,9 @@ type EC2Plugin struct {
 	sgMu sync.Mutex
 
 	// igwMu serializes every read-check-write of an internet gateway's attachments (#1554):
-	// AttachInternetGateway, DetachInternetGateway, DeleteInternetGateway, and DeleteVpc's
-	// dependency check. A tag write naming a gateway takes it too ([EC2Plugin.lockTagWrite]).
+	// AttachInternetGateway, DetachInternetGateway, DeleteInternetGateway, DeleteVpc's
+	// dependency check, and AssociateRouteTable's check that an edge association's gateway is
+	// attached (#1736). A tag write naming a gateway takes it too ([EC2Plugin.lockTagWrite]).
 	// Where both locks are held, igwMu is taken first.
 	igwMu sync.Mutex
 
@@ -3048,6 +3049,12 @@ func ec2GatewayNotAttachedError() *AWSError {
 // that does not exist is also one the gateway is not attached to, and the client-error table
 // files the mismatched-VPC case under this code.
 //
+// A gateway a route table holds an edge association with is DependencyViolation (#1736): the
+// association names a gateway "attached to your VPC" (API_AssociateRouteTable), and detaching it
+// would leave the table associated with a gateway no VPC holds. No source publishes a code for
+// this, so it is the one the client-error table glosses "The specified object has dependent
+// resources", as for a delete; see [ec2DependencyViolationError].
+//
 // The page's precondition, "The VPC must not contain any running instances with Elastic IP
 // addresses or public IPv4 addresses", is **not enforced**. The page states it in prose with
 // no code (its Errors section is the Common Error Types boilerplate), so enforcing it would
@@ -3057,6 +3064,9 @@ func (p *EC2Plugin) detachInternetGateway(reqCtx *RequestContext, req *AWSReques
 	// attach's (#1554).
 	p.igwMu.Lock()
 	defer p.igwMu.Unlock()
+	// And sgMu, after it, for the edge-association check below (#1736).
+	p.sgMu.Lock()
+	defer p.sgMu.Unlock()
 	igwID := req.Params["InternetGatewayId"]
 	vpcID := req.Params["VpcId"]
 	key := "igw:" + reqCtx.AccountID + "/" + reqCtx.Region + "/" + igwID
@@ -3083,6 +3093,11 @@ func (p *EC2Plugin) detachInternetGateway(reqCtx *RequestContext, req *AWSReques
 	if len(newAttachments) == len(igw.Attachments) {
 		return nil, ec2GatewayNotAttachedError()
 	}
+	if associated, assocErr := p.gatewayHasRouteTableAssociation(context.Background(), reqCtx, igwID); assocErr != nil {
+		return nil, assocErr
+	} else if associated {
+		return nil, ec2DependencyViolationError()
+	}
 	igw.Attachments = newAttachments
 	newData, err := json.Marshal(igw)
 	if err != nil {
@@ -3103,12 +3118,17 @@ func (p *EC2Plugin) detachInternetGateway(reqCtx *RequestContext, req *AWSReques
 //
 // API_DeleteInternetGateway: "You must detach the internet gateway from the VPC before you can
 // delete it." A gateway still attached is refused with DependencyViolation (#1492); see
-// [ec2DependencyViolationError].
+// [ec2DependencyViolationError]. So is one a route table holds an edge association with (#1736),
+// which a gateway can carry only while it is attached; the check covers a record an older build
+// wrote.
 func (p *EC2Plugin) deleteInternetGateway(reqCtx *RequestContext, req *AWSRequest) (*AWSResponse, error) {
 	// Held across the attachment check and the delete, so a concurrent attach cannot attach the
 	// gateway after the check and leave a VPC attached to a gateway that no longer exists (#1554).
 	p.igwMu.Lock()
 	defer p.igwMu.Unlock()
+	// And sgMu, after it, for the edge-association check below (#1736).
+	p.sgMu.Lock()
+	defer p.sgMu.Unlock()
 	igwID := req.Params["InternetGatewayId"]
 	if igwID == "" {
 		return nil, ec2MissingParameter("InternetGatewayId")
@@ -3126,6 +3146,11 @@ func (p *EC2Plugin) deleteInternetGateway(reqCtx *RequestContext, req *AWSReques
 		return nil, fmt.Errorf("ec2 deleteInternetGateway unmarshal: %w", err)
 	}
 	if len(igw.Attachments) > 0 {
+		return nil, ec2DependencyViolationError()
+	}
+	if associated, assocErr := p.gatewayHasRouteTableAssociation(context.Background(), reqCtx, igwID); assocErr != nil {
+		return nil, assocErr
+	} else if associated {
 		return nil, ec2DependencyViolationError()
 	}
 	if err := p.state.Delete(context.Background(), ec2Namespace, key); err != nil {

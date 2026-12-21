@@ -407,7 +407,9 @@ var ec2RouteFilters = map[string]func(EC2Route) string{
 //
 // A subnet that does not exist is InvalidSubnetID.NotFound and an internet gateway that does not
 // exist InvalidGatewayID.NotFound ([ec2RouteGatewayIDKind]), malformed or not, since the
-// client-error table publishes no Malformed code for a gateway. A virtual private gateway is stored
+// client-error table publishes no Malformed code for a gateway. An internet gateway that exists but
+// is not attached to the route table's VPC is Gateway.NotAttached: the page associates "an internet
+// gateway or virtual private gateway attached to your VPC". A virtual private gateway is stored
 // unresolved, as a route to one is. A GatewayId that names neither kind of gateway is
 // InvalidGatewayID.NotFound too: the parameter takes only those two. A subnet in another VPC is InvalidParameterValue. A subnet or
 // gateway that already has an explicit association with any route table is
@@ -418,6 +420,11 @@ func (p *EC2Plugin) associateRouteTable(reqCtx *RequestContext, req *AWSRequest)
 	rtbID := req.Params["RouteTableId"]
 	subnetID, gatewayID := req.Params["SubnetId"], req.Params["GatewayId"]
 	ctx := context.Background()
+	// igwMu first, then sgMu, the order every holder of both follows: the gateway's attachment is
+	// checked and the association written with no DetachInternetGateway or DeleteInternetGateway
+	// between them, and those two look for an association under the same pair.
+	p.igwMu.Lock()
+	defer p.igwMu.Unlock()
 	p.sgMu.Lock()
 	defer p.sgMu.Unlock()
 	key := ec2RouteTableKey(reqCtx.AccountID, reqCtx.Region, rtbID)
@@ -511,7 +518,27 @@ func (p *EC2Plugin) checkRouteTableAssociationTarget(ctx context.Context, reqCtx
 		if err != nil {
 			return fmt.Errorf("ec2 associateRouteTable get gateway: %w", err)
 		}
-		return ec2RequireResource(ec2RouteGatewayIDKind, gatewayID, data != nil)
+		if reqErr := ec2RequireResource(ec2RouteGatewayIDKind, gatewayID, data != nil); reqErr != nil {
+			return reqErr
+		}
+		var igw EC2InternetGateway
+		if err := json.Unmarshal(data, &igw); err != nil {
+			return fmt.Errorf("ec2 associateRouteTable unmarshal gateway: %w", err)
+		}
+		for _, a := range igw.Attachments {
+			if a.VPCID == rtb.VPCID {
+				return nil
+			}
+		}
+		// The page's gateway is one "attached to your VPC". The code is the client-error
+		// table's Gateway.NotAttached, "An internet gateway is not attached to a VPC"; the
+		// message is substrate's own, since no source publishes one for this operation.
+		return &AWSError{
+			Code: "Gateway.NotAttached",
+			Message: fmt.Sprintf("Internet gateway %s is not attached to %s, the VPC of route table %s",
+				gatewayID, rtb.VPCID, rtb.RouteTableID),
+			HTTPStatus: http.StatusBadRequest,
+		}
 	default:
 		return ec2RouteGatewayIDKind.notFoundError(gatewayID)
 	}
@@ -520,6 +547,14 @@ func (p *EC2Plugin) checkRouteTableAssociationTarget(ctx context.Context, reqCtx
 // ec2VirtualPrivateGatewayPrefix is a virtual private gateway's ID prefix. Substrate stores no
 // virtual private gateways, so a GatewayId carrying it is stored unresolved.
 const ec2VirtualPrivateGatewayPrefix = "vgw-"
+
+// gatewayHasRouteTableAssociation reports whether any route table in the scope holds an edge
+// association with gatewayID. DetachInternetGateway and DeleteInternetGateway refuse on it, holding
+// igwMu and then sgMu, as [EC2Plugin.associateRouteTable] does, so an association is never
+// written to a gateway one of them has just found unassociated.
+func (p *EC2Plugin) gatewayHasRouteTableAssociation(ctx context.Context, reqCtx *RequestContext, gatewayID string) (bool, error) {
+	return p.routeTableAssociationConflict(ctx, reqCtx, "", gatewayID)
+}
 
 // routeTableAssociationConflict reports whether any route table in the scope already holds an
 // explicit association with subnetID or gatewayID, whichever is set.
