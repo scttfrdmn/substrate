@@ -2456,22 +2456,25 @@ func (p *EC2Plugin) deleteVPC(reqCtx *RequestContext, req *AWSRequest) (*AWSResp
 	if held {
 		return nil, ec2DependencyViolationError()
 	}
+	// The VPC's peering connections are deleted first and taken back if the VPC's own records then
+	// fail to go, so a DeleteVpc refused by a store failure leaves the VPC and its connections as
+	// they were, and a deleted VPC leaves no connection live; see
+	// [EC2Plugin.deleteVPCPeeringConnections].
+	undoPeerings, err := p.deleteVPCPeeringConnections(context.Background(), reqCtx, vpcID)
+	if err != nil {
+		return nil, err
+	}
 	for _, k := range owned {
 		if err := p.state.Delete(context.Background(), ec2Namespace, k); err != nil {
-			return nil, fmt.Errorf("ec2 deleteVpc %s: %w", k, err)
+			return nil, undoPeerings(fmt.Errorf("ec2 deleteVpc %s: %w", k, err))
 		}
 	}
 	if err := p.state.Delete(context.Background(), ec2Namespace, key); err != nil {
-		return nil, fmt.Errorf("ec2 deleteVpc: %w", err)
+		return nil, undoPeerings(fmt.Errorf("ec2 deleteVpc: %w", err))
 	}
 	// A deleted default VPC stays deleted: the tombstone stops the next request re-seeding it,
 	// as a real account does not get one back until CreateDefaultVpc (#1464).
 	if err := p.markDefaultVPCDeleted(reqCtx, vpc); err != nil {
-		return nil, err
-	}
-	// The VPC's peering connections are deleted last, once nothing the VPC holds can still fail
-	// to go, so a DeleteVpc refused by a store failure leaves them as they were.
-	if err := p.deleteVPCPeeringConnections(context.Background(), reqCtx, vpcID); err != nil {
 		return nil, err
 	}
 	type response struct {

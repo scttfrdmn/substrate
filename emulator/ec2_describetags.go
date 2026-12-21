@@ -75,7 +75,7 @@ type ec2TagScanTarget struct {
 	// hidden reports whether a record the caller can no longer see is to be left out, for a
 	// type whose describe stops listing a resource before its record goes. Nil for a type
 	// whose every record is visible.
-	hidden func(p *EC2Plugin, ctx context.Context, reqCtx *RequestContext, data []byte) bool
+	hidden func(p *EC2Plugin, ctx context.Context, reqCtx *RequestContext, key string) bool
 }
 
 // ec2TagScanTargets is every resource type DescribeTags reads tags from.
@@ -239,7 +239,7 @@ func (p *EC2Plugin) scanTags(ctx context.Context, reqCtx *RequestContext, filter
 			if getErr != nil || data == nil {
 				continue
 			}
-			if target.hidden != nil && target.hidden(p, ctx, reqCtx, data) {
+			if target.hidden != nil && target.hidden(p, ctx, reqCtx, key) {
 				continue
 			}
 			var record map[string]json.RawMessage

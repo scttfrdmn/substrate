@@ -1639,7 +1639,8 @@ request whose requester allows multipath resilience allows it for the accepter t
 **Routes and DeleteVpc.** A route naming a connection resolves it in the caller's scope, and is
 `blackhole` until the connection is `active`; see [Route targets](#route-targets). A pending request
 from another account holds the accepter's VPC against `DeleteVpc`, and a VPC's other live
-connections are deleted with it, after the VPC's own records; see
+connections are deleted with it: first, and restored if the VPC's own records then fail to go, so a
+refused `DeleteVpc` leaves the VPC and its connections as they were; see
 [A VPC's dependents](#a-vpc-s-dependents).
 
 **A write is all or nothing.** Every state change writes both copies, the caller's last; a store
