@@ -331,3 +331,51 @@ func TestEC2_BlockDeviceMapping_TemplateMappingRefusedAtLaunch(t *testing.T) {
 		"Invalid block device mapping for /dev/sdf: you must specify either a snapshot ID or a volume size",
 		msg, "a template-carried mapping is refused at launch, where it materializes")
 }
+
+// TestEC2_BlockDeviceMapping_AnOverrideTakesTheImageDevicesSize pins that a launch mapping
+// naming one of the AMI's own devices, with neither a snapshot nor a size, overrides that device
+// rather than being refused: the user guide's override example names an AMI device with only
+// Ebs.VolumeSize and says "you don't need to specify the snapshot ID again". A root override
+// carrying only Ebs.Encrypted is what Terraform's aws_instance root_block_device sends.
+func TestEC2_BlockDeviceMapping_AnOverrideTakesTheImageDevicesSize(t *testing.T) {
+	t.Parallel()
+	ts := newEC2TestServer(t)
+	_, snapshotID := ec2ImageWithSnapshot(t, ts)
+	registered := ec2CreateImageID(t, ts, map[string]string{
+		"Action": "RegisterImage", "Name": "with-a-data-device", "RootDeviceName": "/dev/sda1",
+		"BlockDeviceMapping.1.DeviceName": "/dev/sda1", "BlockDeviceMapping.1.Ebs.SnapshotId": snapshotID,
+		"BlockDeviceMapping.2.DeviceName": "/dev/sdh", "BlockDeviceMapping.2.Ebs.VolumeSize": "30",
+	})
+	for _, tc := range []struct {
+		name, image, device, size string
+	}{
+		{"the bundled image's root device", ec2TestImage, "/dev/xvda", "8"},
+		{"a registered image's data device", registered, "/dev/sdh", "30"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			id := runInstance(t, ts, map[string]string{
+				"ImageId":                         tc.image,
+				"BlockDeviceMapping.1.DeviceName": tc.device, "BlockDeviceMapping.1.Ebs.Encrypted": "true",
+			})
+			var out struct {
+				Volumes []struct {
+					Size      string `xml:"size"`
+					Encrypted string `xml:"encrypted"`
+					Device    string `xml:"attachmentSet>item>device"`
+				} `xml:"volumeSet>item"`
+			}
+			ec2FleetXML(t, ts, map[string]string{
+				"Action": "DescribeVolumes", "Filter.1.Name": "attachment.instance-id", "Filter.1.Value.1": id,
+			}, &out)
+			found := false
+			for _, v := range out.Volumes {
+				if v.Device == tc.device {
+					found = true
+					assert.Equal(t, tc.size, v.Size, "the override takes the image device's size")
+					assert.Equal(t, "true", v.Encrypted, "and the encryption it names")
+				}
+			}
+			assert.Truef(t, found, "no volume at %s: %+v", tc.device, out.Volumes)
+		})
+	}
+}

@@ -35,10 +35,22 @@ import (
 // accidentally stopped, but also from accidental termination when using the
 // console, AWS CLI, or API" (#1738). Applying the same zone grouping to it is
 // substrate's reading, since that sentence is all the guide says.
+//
+// An instance whose termination has already begun protects nothing. EC2's idempotency guide
+// (ec2/latest/devguide/ec2-api-idempotency.html) lists TerminateInstances among the actions
+// "idempotent by default", so terminating such an instance again answers without effect, and the
+// protection attributes a termination that does not honor them (an Auto Scaling scale-in, a Spot
+// interruption, an experiment) leaves set refuse nothing — neither for it nor for the instances
+// sharing its zone.
 func ec2TerminationProtectionBlocked(instances []EC2Instance) map[string]EC2Instance {
 	blocked := make(map[string]EC2Instance)
 	for _, inst := range instances {
 		if !inst.DisableAPITermination && !inst.DisableAPIStop {
+			continue
+		}
+		// A record holds only a settled state (see ec2StateTerminated); shutting-down is reported
+		// from a terminated record's seeded countdown, so terminated covers it too.
+		if inst.State.Name == ec2StateTerminated {
 			continue
 		}
 		if _, seen := blocked[inst.AvailabilityZone]; !seen {

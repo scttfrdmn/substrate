@@ -1,6 +1,7 @@
 package emulator_test
 
 import (
+	"encoding/json"
 	"encoding/xml"
 	"fmt"
 	"net/http"
@@ -11,6 +12,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/scttfrdmn/substrate/emulator"
 )
 
 // Instance-initiated shutdown behavior, stop protection, EBS optimization and the instance's
@@ -312,5 +315,43 @@ func TestEC2_ModifyInstanceAttribute_SerializesWithStateChanges(t *testing.T) {
 		require.Equal(t, []int{http.StatusOK, http.StatusOK}, statuses, fmt.Sprintf("round %d", i))
 		assert.Equalf(t, "stopped", instanceState(t, ts, id), "round %d: the stop was undone", i)
 		assert.Equalf(t, "true", describeInstanceAttribute(t, ts, id, "disableApiTermination").DisableAPI.Value, "round %d", i)
+	}
+}
+
+// TestEC2_TerminateInstances_AnEndedInstanceProtectsNothing pins that a terminated instance's
+// protection attributes refuse nothing: TerminateInstances is idempotent by default, so naming a
+// terminated instance beside a running one in its zone terminates the running one. A termination
+// that does not honor protection (an Auto Scaling scale-in, a Spot interruption, an experiment)
+// leaves the attributes set; the test writes that record directly.
+func TestEC2_TerminateInstances_AnEndedInstanceProtectsNothing(t *testing.T) {
+	t.Parallel()
+	for _, attr := range []string{"DisableApiStop", "DisableApiTermination"} {
+		t.Run(attr, func(t *testing.T) {
+			t.Parallel()
+			p, ctx, state := setupEC2WirePlugin(t)
+			zone := map[string]string{"InstanceType": "t3.micro", "Placement.AvailabilityZone": "us-east-1a"}
+			ended := ec2TokenRun(t, p, ctx, zone).Instances[0].InstanceID
+			running := ec2TokenRun(t, p, ctx, zone).Instances[0].InstanceID
+
+			key := "instance:" + ec2WireAccount + "/" + ec2WireRegion + "/" + ended
+			raw, err := state.Get(t.Context(), "ec2", key)
+			require.NoError(t, err)
+			var inst emulator.EC2Instance
+			require.NoError(t, json.Unmarshal(raw, &inst))
+			inst.State = emulator.EC2InstanceState{Code: 48, Name: "terminated"}
+			inst.DisableAPIStop = attr == "DisableApiStop"
+			inst.DisableAPITermination = attr == "DisableApiTermination"
+			raw, err = json.Marshal(inst)
+			require.NoError(t, err)
+			require.NoError(t, state.Put(t.Context(), "ec2", key, raw))
+
+			_, awsErr := ec2TokenCall(t, p, ctx, "TerminateInstances", map[string]string{
+				"InstanceId.1": ended, "InstanceId.2": running,
+			})
+			require.Nil(t, awsErr, "an ended instance refuses nothing, for itself or for its zone")
+			resp, awsErr := ec2TokenCall(t, p, ctx, "DescribeInstances", map[string]string{"InstanceId.1": running})
+			require.Nil(t, awsErr)
+			assert.Contains(t, string(resp.Body), "<name>terminated</name>", "the running instance in the ended one's zone is terminated")
+		})
 	}
 }

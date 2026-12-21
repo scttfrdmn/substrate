@@ -196,6 +196,58 @@ func TestEC2RunInstances_TokensAreScopedToAccountRegionAndZone(t *testing.T) {
 	_, awsErr := ec2TokenCall(t, p, ctx, "RunInstances", withImage(viaInterface))
 	require.NotNil(t, awsErr, "the primary interface's subnet names the same zone, so this is the same token with other parameters")
 	assert.Equal(t, "IdempotentParameterMismatch", awsErr.Code)
+
+	// So does another subnet in that zone.
+	sibling := ec2WireElement(t, "CreateSubnet", ec2Wire(t, p, ctx, "CreateSubnet", map[string]string{
+		"VpcId": vpc, "CidrBlock": "10.9.2.0/24", "AvailabilityZone": "us-east-1c",
+	}), "subnetId")
+	viaSibling := maps.Clone(viaSubnet)
+	viaSibling["SubnetId"] = sibling
+	_, awsErr = ec2TokenCall(t, p, ctx, "RunInstances", withImage(viaSibling))
+	require.NotNil(t, awsErr, "another subnet in the zone is the same token with other parameters")
+	assert.Equal(t, "IdempotentParameterMismatch", awsErr.Code)
+}
+
+// TestEC2RunInstances_ARetryFindsItsTokenAfterItsSubnetIsDeleted pins that a zonal token's scope is
+// read off the request: once the subnet is gone its zone cannot be read, and the retry still
+// answers the first reservation, drawing nothing.
+func TestEC2RunInstances_ARetryFindsItsTokenAfterItsSubnetIsDeleted(t *testing.T) {
+	t.Parallel()
+	p, ctx, _ := setupEC2WirePlugin(t)
+	vpc := ec2WireElement(t, "CreateVpc", ec2Wire(t, p, ctx, "CreateVpc", map[string]string{"CidrBlock": "10.8.0.0/16"}), "vpcId")
+	subnet := ec2WireElement(t, "CreateSubnet", ec2Wire(t, p, ctx, "CreateSubnet", map[string]string{
+		"VpcId": vpc, "CidrBlock": "10.8.1.0/24", "AvailabilityZone": "us-east-1b",
+	}), "subnetId")
+	type launch struct {
+		name     string
+		params   map[string]string
+		launched ec2TokenLaunch
+	}
+	launches := []launch{
+		{name: "SubnetId", params: map[string]string{"SubnetId": subnet}},
+		{name: "primary interface", params: map[string]string{
+			"NetworkInterface.1.DeviceIndex": "0", "NetworkInterface.1.SubnetId": subnet,
+		}},
+	}
+	for i := range launches {
+		l := &launches[i]
+		l.params["ClientToken"], l.params["InstanceType"] = "tok-gone-"+l.name, "t3.micro"
+		l.launched = ec2TokenRun(t, p, ctx, l.params)
+		_, awsErr := ec2TokenCall(t, p, ctx, "TerminateInstances", map[string]string{"InstanceId.1": l.launched.ids()[0]})
+		require.Nil(t, awsErr, "%s: TerminateInstances", l.name)
+	}
+	_, awsErr := ec2TokenCall(t, p, ctx, "DeleteSubnet", map[string]string{"SubnetId": subnet})
+	require.Nil(t, awsErr, "DeleteSubnet")
+
+	for _, l := range launches {
+		const seed = "req-gone"
+		retry := ec2TokenCtx(ec2WireAccount, ec2WireRegion, seed)
+		again := ec2TokenRun(t, p, retry, l.params)
+		assert.Equal(t, l.launched.ReservationID, again.ReservationID, "%s: the retry answers the first reservation", l.name)
+		assert.Equal(t, l.launched.ids(), again.ids(), l.name)
+		assert.Equal(t, "terminated", again.Instances[0].State, "%s: as it is now", l.name)
+		ec2AssertMintUntouched(t, retry.IDs, seed)
+	}
 }
 
 // withImage returns params with the test image added.

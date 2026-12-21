@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - EC2: `RunInstances` honours `ClientToken`: a retry answers the first reservation and launches nothing, changed parameters are `IdempotentParameterMismatch`, and `client-token` filters (#1758).
 - EC2: `CreateNetworkInterface` honours `ClientToken`, answering a retry with the interface first created and echoing `clientToken` (#1739).
 - EC2: instances record shutdown behaviour, stop protection and `EbsOptimized`; stop protection refuses `StopInstances` and `TerminateInstances`; `sourceDestCheck` reads and modifies (#1738).
+- EC2: a launch mapping naming an AMI's own device without a size or snapshot overrides it and takes its size, as Terraform's `root_block_device` sends (#1738).
 
 ### Security
 

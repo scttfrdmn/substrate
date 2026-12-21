@@ -269,6 +269,9 @@ func assertTerraformResources(t *testing.T, ts *emulator.TestServer) {
 	if status != 200 || instanceID == "" {
 		t.Fatalf("DescribeInstances: %d %s", status, body)
 	}
+	if got := xmlElement(body, "httpTokens"); got != "required" {
+		t.Errorf("DescribeInstances metadataOptions httpTokens = %q, want required: %s", got, body)
+	}
 	for attr, want := range map[string]string{
 		"disableApiStop":                    "true",
 		"instanceInitiatedShutdownBehavior": "terminate",
@@ -277,6 +280,10 @@ func assertTerraformResources(t *testing.T, ts *emulator.TestServer) {
 		if status != 200 || !strings.Contains(body, "<"+attr+"><value>"+want+"</value></"+attr+">") {
 			t.Errorf("DescribeInstanceAttribute %s: %d %s", attr, status, body)
 		}
+	}
+	status, body = ec2Query(t, ts, "Action=DescribeVolumes&Filter.1.Name=attachment.instance-id&Filter.1.Value.1="+instanceID)
+	if status != 200 || xmlElement(body, "encrypted") != "true" {
+		t.Errorf("DescribeVolumes: the root volume is not encrypted: %d %s", status, body)
 	}
 }
 

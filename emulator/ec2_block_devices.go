@@ -331,8 +331,11 @@ func ec2CollectBlockDeviceMapping(
 			"virtualName names an instance store device and cannot be combined with an Ebs member"))
 	}
 
+	// VolumeSize is read beside the raw string because a mapping overriding one of the AMI's own
+	// devices takes that device's size without the request naming one; see
+	// [ec2InheritImageDevices].
 	if ec2CreatesEBSVolume(bdm) && ec2NamesEbsMember(bdm) &&
-		bdm.VolumeSizeRaw == "" && bdm.SnapshotID == "" {
+		bdm.VolumeSizeRaw == "" && bdm.VolumeSize <= 0 && bdm.SnapshotID == "" {
 		problems = append(problems, ec2InvalidBlockDeviceMapping(device,
 			"you must specify either a snapshot ID or a volume size"))
 	}
@@ -477,6 +480,65 @@ func ec2ResolveSnapshotSizes(
 		if snap, found := resolveSnapshot(out[i].SnapshotID); found && snap.VolumeSize > 0 {
 			out[i].VolumeSize = int(snap.VolumeSize)
 		}
+	}
+	return out
+}
+
+// ec2InheritImageDevices returns mappings with each one that overrides a device the AMI's own
+// block device mapping holds, and names neither a snapshot nor a size, given that device's size.
+//
+// The user guide's worked example of a launch mapping overriding an AMI's
+// (AWSEC2/latest/UserGuide/instance-block-device-mapping.html) names /dev/sdh, an AMI volume
+// created from a snapshot, with only Ebs.VolumeSize, and adds "Notice that you don't need to
+// specify the snapshot ID again". The override takes what it does not state from the AMI's
+// device, so a mapping that names the AMI's root device with only Ebs.Encrypted — which is what
+// the Terraform AWS provider's aws_instance root_block_device sends — is a root volume of the
+// AMI's size, not a new volume refused for naming no size.
+//
+// The AMI's devices are its recorded mapping, or its root device alone when it records none, as
+// [EC2Plugin.describeImages] reports them: RootDeviceName, else /dev/sda1. A device's size is the
+// mapping's, else its snapshot's, else the 8 GiB default, which is what a root volume a launch
+// synthesizes gets. Only the size is taken: the volume records no snapshot, as a synthesized root
+// volume records none.
+func ec2InheritImageDevices(
+	mappings []EC2BlockDeviceMapping,
+	img EC2Image,
+	resolveSnapshot func(string) (EC2Snapshot, bool),
+) []EC2BlockDeviceMapping {
+	if len(mappings) == 0 {
+		return mappings
+	}
+	sizeOf := func(size int, snapshotID string) int {
+		if size > 0 {
+			return size
+		}
+		if snap, found := resolveSnapshot(snapshotID); snapshotID != "" && found && snap.VolumeSize > 0 {
+			return int(snap.VolumeSize)
+		}
+		return ec2DefaultVolumeSizeGiB
+	}
+	devices := map[string]int{}
+	for _, bdm := range img.BlockDeviceMappings {
+		if ec2CreatesEBSVolume(bdm) && bdm.VirtualName == "" && bdm.DeviceName != "" {
+			devices[bdm.DeviceName] = sizeOf(bdm.VolumeSize, bdm.SnapshotID)
+		}
+	}
+	if len(img.BlockDeviceMappings) == 0 {
+		root := img.RootDeviceName
+		if root == "" {
+			root = ec2RootDeviceSDA1
+		}
+		devices[root] = sizeOf(0, img.SnapshotID)
+	}
+	out := make([]EC2BlockDeviceMapping, len(mappings))
+	copy(out, mappings)
+	for i := range out {
+		bdm := &out[i]
+		size, onImage := devices[bdm.DeviceName]
+		if !onImage || bdm.NoDevice || bdm.VirtualName != "" || bdm.SnapshotID != "" || bdm.VolumeSizeRaw != "" {
+			continue
+		}
+		bdm.VolumeSize = size
 	}
 	return out
 }

@@ -345,7 +345,8 @@ resource "aws_lambda_function" "handler" {
 # Linux 2023, which substrate bundles. The instance carries the attributes the
 # provider reads back through DescribeInstanceAttribute (#1738): stop protection,
 # which force_destroy turns off again before the instance is terminated, and a
-# shutdown behavior other than the default.
+# shutdown behavior other than the default. It requires IMDSv2 tokens and encrypts
+# its root volume, as a module commonly writes it.
 data "aws_ssm_parameter" "al2023" {
   name = "/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64"
 }
@@ -358,5 +359,14 @@ resource "aws_instance" "app" {
   instance_initiated_shutdown_behavior = "terminate"
   disable_api_stop                     = true
   force_destroy                        = true
-  tags                                 = merge(local.tags, { Name = "${var.name}-app" })
+
+  metadata_options {
+    http_tokens = "required"
+  }
+
+  root_block_device {
+    encrypted = true
+  }
+
+  tags = merge(local.tags, { Name = "${var.name}-app" })
 }

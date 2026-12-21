@@ -38,13 +38,13 @@ import (
 // an expiry on the simulated clock would make a retry's outcome depend on how much simulated time
 // a test had spent, which a recorded run would have to reproduce exactly. Tokens are scoped to the
 // account and Region ("Requests are idempotent in each Region"), and a zonal token to its
-// Availability Zone as well; see [ec2ClientToken.zone].
+// Availability Zone as well; see [ec2ClientToken.scopes].
 //
 // CreateNatGateway keeps its own record ([ec2NatClientTokenRecord]) and shares
 // [ec2ValidClientToken] and [ec2RequestFingerprint] with this file.
 
 // ec2ClientTokenRecord is what an idempotent create carrying a ClientToken records, under
-// [ec2ClientToken.key], so a retry with the same token answers the resources the first request
+// [ec2ClientToken.keys], so a retry with the same token answers the resources the first request
 // created rather than creating more.
 type ec2ClientTokenRecord struct {
 	// Fingerprint is the request's [ec2RequestFingerprint], less the parameters the operation
@@ -73,11 +73,18 @@ type ec2ClientToken struct {
 	// value is the token as the request sent it. Empty means the request carried none.
 	value string
 
-	// zone is the Availability Zone a zonal token is scoped to, and empty for a Regional one.
+	// scopes are where, within the account and Region, the token is looked up, in order, and
+	// recorded, under every one. None is a Regional token, under one empty scope.
+	//
 	// The guide gives RunInstances "zonal idempotency" when the request names a zone, explicitly
 	// or through a subnet: "a request with the same client token can complete only once within
-	// each Availability Zone in a Region", so the same token launches again in another zone.
-	zone string
+	// each Availability Zone in a Region", so the same token launches again in another zone. A
+	// zonal token is scoped to the subnet the request names, when it names one, and to the zone.
+	// The subnet scope is read off the request alone, so a retry naming a subnet that has since
+	// been deleted, whose zone can no longer be read, still finds its token; the zone scope is
+	// what makes a request naming another subnet in that zone the same token with other
+	// parameters. A subnet ID and a zone name cannot be equal, so the two scopes cannot collide.
+	scopes []string
 
 	// fingerprint is the request's [ec2RequestFingerprint], less the excluded parameters.
 	fingerprint string
@@ -123,12 +130,21 @@ func ec2ReadClientToken(kind string, params map[string]string, excluded ...strin
 // present reports whether the request carried a token.
 func (t ec2ClientToken) present() bool { return t.value != "" }
 
-// key is the token's state key: {kind}_token:{account}/{region}/{zone}/{token}, with an empty zone
-// for a Regional token. The zone segment is always present, so a Regional token that contains a
-// slash cannot collide with a zonal one: a Regional key has an empty segment after the Region,
-// and a zone name holds no slash.
-func (t ec2ClientToken) key(accountID, region string) string {
-	return t.kind + "_token:" + accountID + "/" + region + "/" + t.zone + "/" + t.value
+// keys returns the token's state keys, one per scope in lookup order:
+// {kind}_token:{account}/{region}/{scope}/{token}, with an empty scope for a Regional token. The
+// scope segment is always present, so a Regional token that contains a slash cannot collide with
+// a scoped one: a Regional key has an empty segment after the Region, and neither a zone name nor
+// a subnet ID holds a slash.
+func (t ec2ClientToken) keys(accountID, region string) []string {
+	scopes := t.scopes
+	if len(scopes) == 0 {
+		scopes = []string{""}
+	}
+	out := make([]string, 0, len(scopes))
+	for _, scope := range scopes {
+		out = append(out, t.kind+"_token:"+accountID+"/"+region+"/"+scope+"/"+t.value)
+	}
+	return out
 }
 
 // ec2IdempotentParameterMismatch is the refusal for a token seen before with other parameters.
@@ -147,7 +163,8 @@ func ec2IdempotentParameterMismatch() *AWSError {
 }
 
 // lookupClientToken returns the record t's earlier request wrote, nil when t is new or absent, and
-// [ec2IdempotentParameterMismatch] when the earlier request carried other parameters.
+// [ec2IdempotentParameterMismatch] when the earlier request carried other parameters. The first of
+// t's scopes holding a record decides.
 //
 // The caller holds the lock that serializes the operation's creates, and keeps holding it through
 // [EC2Plugin.recordClientToken]; see the file comment.
@@ -155,9 +172,15 @@ func (p *EC2Plugin) lookupClientToken(reqCtx *RequestContext, t ec2ClientToken) 
 	if !t.present() {
 		return nil, nil //nolint:nilnil // (nil, nil) is "no earlier request", which callers handle.
 	}
-	data, err := p.state.Get(context.Background(), ec2Namespace, t.key(reqCtx.AccountID, reqCtx.Region))
-	if err != nil {
-		return nil, fmt.Errorf("ec2 get client token: %w", err)
+	var data []byte
+	for _, key := range t.keys(reqCtx.AccountID, reqCtx.Region) {
+		var err error
+		if data, err = p.state.Get(context.Background(), ec2Namespace, key); err != nil {
+			return nil, fmt.Errorf("ec2 get client token: %w", err)
+		}
+		if data != nil {
+			break
+		}
 	}
 	if data == nil {
 		return nil, nil //nolint:nilnil // (nil, nil) is "no earlier request", which callers handle.
@@ -172,15 +195,17 @@ func (p *EC2Plugin) lookupClientToken(reqCtx *RequestContext, t ec2ClientToken) 
 	return &rec, nil
 }
 
-// recordClientToken records that t's request created resourceID and memberIDs. It writes nothing
-// when the request carried no token.
+// recordClientToken records, under each of t's scopes, that t's request created resourceID and
+// memberIDs. It writes nothing when the request carried no token.
 func (p *EC2Plugin) recordClientToken(reqCtx *RequestContext, t ec2ClientToken, resourceID string, memberIDs []string) error {
 	if !t.present() {
 		return nil
 	}
 	rec := ec2ClientTokenRecord{Fingerprint: t.fingerprint, ResourceID: resourceID, MemberIDs: memberIDs}
-	if err := p.putEC2Record(context.Background(), t.key(reqCtx.AccountID, reqCtx.Region), rec); err != nil {
-		return fmt.Errorf("ec2 record client token: %w", err)
+	for _, key := range t.keys(reqCtx.AccountID, reqCtx.Region) {
+		if err := p.putEC2Record(context.Background(), key, rec); err != nil {
+			return fmt.Errorf("ec2 record client token: %w", err)
+		}
 	}
 	return nil
 }

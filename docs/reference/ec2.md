@@ -2183,6 +2183,16 @@ Eight refusals:
 | Two mappings naming one `DeviceName` | Substrate's own — AWS documents no rule |
 | A `VirtualName` beside any `Ebs.*` member | Substrate's own — AWS documents no rule |
 
+**A mapping naming one of the AMI's own devices overrides it** and is not held to the first
+row: it takes that device's size when it names neither a size nor a snapshot. The user guide's
+override example names an AMI volume with only `Ebs.VolumeSize` and adds "Notice that you don't
+need to specify the snapshot ID again". So `/dev/xvda` with only `Ebs.Encrypted` on an Amazon
+Linux AMI is an encrypted root volume, which is what the Terraform AWS provider's `aws_instance`
+`root_block_device { encrypted = true }` sends. The AMI's devices are the ones
+[DescribeImages reports](#an-ami-reports-its-architecture-platform-and-root-device): its
+recorded mapping, or its root device alone. The size is that mapping's, else its snapshot's,
+else 8 GiB, and the volume records no snapshot, as a synthesized root volume records none.
+
 The two snapshot refusals carry different codes on purpose. A snapshot substrate cannot
 find is an `InvalidSnapshot.NotFound` about the *ID* — which is what a caller naming a
 snapshot from another account or a previous run has done — while a size below the
@@ -3109,7 +3119,10 @@ specify multiple instances and the request fails (for example, because of a sing
 instance ID), none of the instances are terminated." The protection scan runs as a second
 pre-flight pass, after every named instance resolves, so no state is written for a zone that
 is about to be refused. Terminating an already-terminated instance still succeeds; the
-operation is idempotent and the protection check does not change that.
+operation is idempotent and the protection check does not change that. A terminated instance
+protects nothing, either for itself or for its zone, even when a termination that does not
+honour protection — an Auto Scaling scale-in, a Spot interruption, an experiment — left its
+`disableApiTermination` or `disableApiStop` set.
 
 `DeleteFleets --terminate-instances` goes through the same handler, so the rule applies
 there too: a protected fleet instance **survives** its fleet's deletion, an unprotected
@@ -3286,7 +3299,10 @@ guide's rules ([#1758](https://github.com/scttfrdmn/substrate/issues/1758)):
   Region." A launch naming a zone — `Placement.AvailabilityZone`, or a `SubnetId`, top-level or
   the primary interface's, whose zone it takes — has what the guide calls zonal idempotency, and
   the same token launches again in another zone. That is how the guide's exception for "the
-  Region or Availability Zone" is kept: a zone is part of the scope, not of the comparison.
+  Region or Availability Zone" is kept: a zone is part of the scope, not of the comparison. A
+  launch naming a subnet is also found by that subnet, so a retry naming a subnet deleted since,
+  whose zone can no longer be read, still answers the first reservation; another subnet in the
+  zone is the same token with other parameters.
 - **A failure records nothing.** A refused launch records no token, so its retry is a new
   attempt, as the guide's retry table expects of a `400`.
 - **A token never expires.** No page publishes how long EC2 keeps one, and an expiry on the
