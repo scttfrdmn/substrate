@@ -109,6 +109,7 @@ func ec2WireShapeFixture(t *testing.T, ts *httptest.Server) (runBodies [][]byte,
 		"ClientToken":                "wire-token",
 		"EbsOptimized":               "true",
 		"MetadataOptions.HttpTokens": "required",
+
 		"MetadataOptions.HttpPutResponseHopLimit":           "2",
 		"NetworkInterface.1.DeviceIndex":                    "0",
 		"NetworkInterface.1.AssociatePublicIpAddress":       "true",
