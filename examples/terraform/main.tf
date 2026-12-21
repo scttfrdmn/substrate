@@ -403,9 +403,10 @@ resource "aws_instance" "app" {
 }
 
 # --- Kubernetes (#1716) -------------------------------------------------------
-# An EKS cluster with a managed node group, a Fargate profile, an add-on and an access
-# entry. Substrate records each and reports its status; no control plane runs behind the
-# endpoint and no node starts (docs/reference/eks.md).
+# An EKS cluster, reachable only on its private endpoint and with its secrets encrypted under
+# the KMS key, with a managed node group, a Fargate profile, an add-on and an access entry.
+# Substrate records each and reports its status; no control plane runs behind the endpoint and
+# no node starts (docs/reference/eks.md).
 
 resource "aws_subnet" "second" {
   vpc_id            = aws_vpc.main.id
@@ -499,6 +500,14 @@ resource "aws_eks_cluster" "main" {
   vpc_config {
     subnet_ids              = [aws_subnet.main.id, aws_subnet.second.id]
     endpoint_private_access = true
+    endpoint_public_access  = false
+  }
+
+  encryption_config {
+    resources = ["secrets"]
+    provider {
+      key_arn = aws_kms_key.main.arn
+    }
   }
 
   enabled_cluster_log_types = ["api", "audit"]
