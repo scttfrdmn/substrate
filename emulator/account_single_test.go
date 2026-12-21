@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -39,11 +40,13 @@ import (
 // TestSingleAccount_NoSecondHardcodedAccountInProduction is the tripwire.
 //
 // It parses every non-test Go file in the repository and refuses any string literal
-// carrying an account-shaped run of digits, with exactly two exemptions: the
-// declaration of defaultAccountID itself, and bundledImageCanonicalOwnerID — Canonical's
-// publishing account, which the bundled Ubuntu AMIs report as their owner (#1494). That
-// one is a third party's account, never the caller's, so it is not a second account the
-// caller could be resolved into; it is exempted by name for the same reason the first
+// carrying an account-shaped run of digits, with exactly four exemptions: the
+// declaration of defaultAccountID itself; bundledImageCanonicalOwnerID — Canonical's
+// publishing account, which the bundled Ubuntu AMIs report as their owner (#1494); and
+// ec2NatGatewayRequesterID and ec2VpcEndpointRequesterID, the AWS service accounts a
+// requester-managed network interface reports as its requesterId (#1739, #1718). Those
+// are a third party's accounts, never the caller's, so they are not a second account the
+// caller could be resolved into; they are exempted by name for the same reason the first
 // is. That is a stronger rule than "no
 // 000000000000" — a second literal 123456789012 would be just as wrong, because the
 // property #734 buys is that the account is resolved in one place and overridable
@@ -64,6 +67,10 @@ func TestSingleAccount_NoSecondHardcodedAccountInProduction(t *testing.T) {
 		inside  string
 	}
 	var found []finding
+	exemptNames := []string{
+		"defaultAccountID", "bundledImageCanonicalOwnerID",
+		"ec2NatGatewayRequesterID", "ec2VpcEndpointRequesterID",
+	}
 
 	fset := token.NewFileSet()
 	walkErr := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
@@ -93,8 +100,8 @@ func TestSingleAccount_NoSecondHardcodedAccountInProduction(t *testing.T) {
 			return parseErr
 		}
 
-		// The two exemptions, identified structurally rather than by file name: the
-		// values of the consts named defaultAccountID and bundledImageCanonicalOwnerID.
+		// The four exemptions, identified structurally rather than by file name: the
+		// values of the consts named in exemptNames.
 		exempt := map[ast.Expr]bool{}
 		rel, relErr := filepath.Rel(root, path)
 		if relErr != nil {
@@ -104,7 +111,7 @@ func TestSingleAccount_NoSecondHardcodedAccountInProduction(t *testing.T) {
 		ast.Inspect(f, func(n ast.Node) bool {
 			if spec, ok := n.(*ast.ValueSpec); ok {
 				for _, name := range spec.Names {
-					if name.Name == "defaultAccountID" || name.Name == "bundledImageCanonicalOwnerID" {
+					if slices.Contains(exemptNames, name.Name) {
 						for _, v := range spec.Values {
 							exempt[v] = true
 						}

@@ -223,6 +223,15 @@ var schedQueryModel = map[string]map[string]map[string]schedQueryHint{ //nolint:
 			"TagSpecifications":        {Name: "TagSpecification"},
 			"TagSpecifications[].Tags": {Name: "Tag"},
 		},
+		"CreateVpcEndpoint": {
+			"DnsOptions.PrivateDnsSpecifiedDomains": {Name: "PrivateDnsSpecifiedDomain"},
+			"RouteTableIds":                         {Name: "RouteTableId"},
+			"SecurityGroupIds":                      {Name: "SecurityGroupId"},
+			"SubnetConfigurations":                  {Name: "SubnetConfiguration"},
+			"SubnetIds":                             {Name: "SubnetId"},
+			"TagSpecifications":                     {Name: "TagSpecification"},
+			"TagSpecifications[].Tags":              {Name: "Tag"},
+		},
 		"CreateVpcPeeringConnection": {
 			"TagSpecifications":        {Name: "TagSpecification"},
 			"TagSpecifications[].Tags": {Name: "Tag"},
@@ -239,6 +248,9 @@ var schedQueryModel = map[string]map[string]map[string]schedQueryHint{ //nolint:
 		"DeleteTags": {
 			"Resources": {Name: "ResourceId"},
 			"Tags":      {Name: "Tag"},
+		},
+		"DeleteVpcEndpoints": {
+			"VpcEndpointIds": {Name: "VpcEndpointId"},
 		},
 		"DescribeAddresses": {
 			"AllocationIds":    {Name: "AllocationId"},
@@ -327,6 +339,11 @@ var schedQueryModel = map[string]map[string]map[string]schedQueryHint{ //nolint:
 			"LaunchTemplateIds":   {Name: "LaunchTemplateId"},
 			"LaunchTemplateNames": {Name: "LaunchTemplateName"},
 		},
+		"DescribeManagedPrefixLists": {
+			"Filters":          {Name: "Filter"},
+			"Filters[].Values": {Name: "Value"},
+			"PrefixListIds":    {Name: "PrefixListId"},
+		},
 		"DescribeNatGateways": {
 			"Filter[].Values": {Name: "Value"},
 			"NatGatewayIds":   {Name: "NatGatewayId"},
@@ -346,6 +363,11 @@ var schedQueryModel = map[string]map[string]map[string]schedQueryHint{ //nolint:
 			"Filters[].Values": {Name: "Value"},
 			"GroupIds":         {Name: "GroupId"},
 			"GroupNames":       {Name: "GroupName"},
+		},
+		"DescribePrefixLists": {
+			"Filters":          {Name: "Filter"},
+			"Filters[].Values": {Name: "Value"},
+			"PrefixListIds":    {Name: "PrefixListId"},
 		},
 		"DescribeRegions": {
 			"Filters":          {Name: "Filter"},
@@ -400,6 +422,17 @@ var schedQueryModel = map[string]map[string]map[string]schedQueryHint{ //nolint:
 			"Filters[].Values": {Name: "Value"},
 			"VolumeIds":        {Name: "VolumeId"},
 		},
+		"DescribeVpcEndpointServices": {
+			"Filters":          {Name: "Filter"},
+			"Filters[].Values": {Name: "Value"},
+			"ServiceNames":     {Name: "ServiceName"},
+			"ServiceRegions":   {Name: "ServiceRegion"},
+		},
+		"DescribeVpcEndpoints": {
+			"Filters":          {Name: "Filter"},
+			"Filters[].Values": {Name: "Value"},
+			"VpcEndpointIds":   {Name: "VpcEndpointId"},
+		},
 		"DescribeVpcPeeringConnections": {
 			"Filters":                 {Name: "Filter"},
 			"Filters[].Values":        {Name: "Value"},
@@ -449,6 +482,16 @@ var schedQueryModel = map[string]map[string]map[string]schedQueryHint{ //nolint:
 		"ModifySnapshotAttribute": {
 			"GroupNames": {Name: "UserGroup"},
 			"UserIds":    {Name: "UserId"},
+		},
+		"ModifyVpcEndpoint": {
+			"AddRouteTableIds":                      {Name: "AddRouteTableId"},
+			"AddSecurityGroupIds":                   {Name: "AddSecurityGroupId"},
+			"AddSubnetIds":                          {Name: "AddSubnetId"},
+			"DnsOptions.PrivateDnsSpecifiedDomains": {Name: "PrivateDnsSpecifiedDomain"},
+			"RemoveRouteTableIds":                   {Name: "RemoveRouteTableId"},
+			"RemoveSecurityGroupIds":                {Name: "RemoveSecurityGroupId"},
+			"RemoveSubnetIds":                       {Name: "RemoveSubnetId"},
+			"SubnetConfigurations":                  {Name: "SubnetConfiguration"},
 		},
 		"RebootInstances": {
 			"InstanceIds": {Name: "InstanceId"},

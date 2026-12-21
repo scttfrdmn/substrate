@@ -5,7 +5,8 @@ provider pointed at substrate: a VPC, a subnet, a security group, an IAM role an
 versioned S3 bucket, an SQS queue, an SNS topic, a DynamoDB table, a KMS key, a Secrets Manager
 secret, a CloudWatch metric alarm, an EventBridge rule, a CloudWatch Logs log group, and a Lambda
 function from a zip. The VPC also carries its network controls: the default network ACL, a custom
-ACL with two rules, a DHCP option set, and a flow log. An EC2 instance launches into the subnet from
+ACL with two rules, a DHCP option set, and a flow log; and a gateway endpoint to S3 on its main
+route table. An EC2 instance launches into the subnet from
 the public Amazon Linux 2023 parameter, with stop protection and a `terminate` shutdown behavior.
 The VPC is peered with a VPC in a second Region, the connection accepted through a provider alias
 for that Region, and routes to it. An EKS cluster in a second subnet, private-endpoint only with its secrets

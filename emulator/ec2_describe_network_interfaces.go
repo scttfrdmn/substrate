@@ -17,10 +17,12 @@ import (
 // load balancer left behind; aws_network_interface and aws_network_interface_attachment read
 // their state through it.
 //
-// The interfaces reported are every stored one (ec2_eni.go), available or attached, and, for an
+// The interfaces reported are every stored one (ec2_eni.go), available or attached, the
+// requester-managed ones a NAT gateway or an interface VPC endpoint holds among them; for an
 // instance written before interfaces were stored, the ones [ec2LegacyInterfaces] synthesizes for
-// it. Substrate mints no interface for a Lambda function or a load balancer, so those have none
-// to report. An ID the caller names that nothing holds is the InvalidNetworkInterfaceID.NotFound
+// it; and for a NAT gateway written before it held one, the one [EC2Plugin.ec2LegacyNatInterfaces]
+// synthesizes. Substrate mints no interface for a Lambda function or a load balancer, so those
+// have none to report. An ID the caller names that nothing holds is the InvalidNetworkInterfaceID.NotFound
 // the EC2 error reference publishes, through [ec2NetworkInterfaceIDKind]. MaxResults and
 // NextToken follow every paginated describe (#917): the published range is 5 to 1000.
 
@@ -33,7 +35,9 @@ var ec2NetworkInterfaceIDKind = ec2IDKind{
 // ec2NetworkInterfaceFilterSpec is DescribeNetworkInterfaces' filter set, from
 // https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_DescribeNetworkInterfaces.html.
 // The evaluated names are the members a stored interface carries; the rest name state substrate
-// does not keep (associations, IPv6 addresses, MAC addresses, requesters) and are inert.
+// does not keep (associations, IPv6 addresses, MAC addresses) and are inert. requester-id
+// matches a requester-managed interface's service (ec2_requester_managed_eni.go) and nothing else:
+// substrate reports no requesterId for an interface the account created.
 func ec2NetworkInterfaceFilterSpec() ec2FilterSpec {
 	return ec2FilterSpec{
 		tagValueFilter: true,
@@ -43,14 +47,14 @@ func ec2NetworkInterfaceFilterSpec() ec2FilterSpec {
 			"attachment.device-index", "attachment.instance-id", "attachment.instance-owner-id",
 			"attachment.status", "availability-zone", "description", "group-id", "group-name",
 			"interface-type", "network-interface-id", "owner-id", "private-dns-name",
-			"private-ip-address", "requester-managed", "source-dest-check", "status", "subnet-id",
-			"tag-key", "vpc-id",
+			"private-ip-address", "requester-id", "requester-managed", "source-dest-check", "status",
+			"subnet-id", "tag-key", "vpc-id",
 		},
 		accepted: []string{
 			"addresses.association.owner-id", "addresses.association.public-ip",
 			"association.allocation-id", "association.association-id",
 			"association.ip-owner-id", "association.public-dns-name", "association.public-ip",
-			"ipv6-addresses.ipv6-address", "mac-address", "requester-id",
+			"ipv6-addresses.ipv6-address", "mac-address",
 		},
 	}
 }
@@ -75,7 +79,7 @@ func ec2NetworkInterfaceAttachmentValues(rec EC2NetworkInterfaceRecord) map[stri
 		"attachment.delete-on-termination": strconv.FormatBool(a.DeleteOnTermination),
 		"attachment.device-index":          strconv.Itoa(a.DeviceIndex),
 		"attachment.instance-id":           a.InstanceID,
-		"attachment.instance-owner-id":     rec.AccountID,
+		"attachment.instance-owner-id":     ec2AttachmentOwner(rec),
 		"attachment.status":                ec2AttachmentStatus(a),
 	}
 }
@@ -120,7 +124,8 @@ func ec2NetworkInterfaceMatches(rec EC2NetworkInterfaceRecord, groupNames []stri
 		"owner-id":             rec.AccountID,
 		"private-dns-name":     rec.PrivateDNSName,
 		"private-ip-address":   rec.PrivateIPAddress,
-		"requester-managed":    "false",
+		"requester-id":         rec.RequesterID,
+		"requester-managed":    strconv.FormatBool(rec.RequesterManaged),
 		"source-dest-check":    strconv.FormatBool(!rec.SourceDestCheckDisabled),
 		"status":               rec.Status,
 		"subnet-id":            rec.SubnetID,
@@ -185,7 +190,11 @@ func (p *EC2Plugin) describeNetworkInterfaces(reqCtx *RequestContext, req *AWSRe
 	}); err != nil {
 		return nil, fmt.Errorf("ec2 describeNetworkInterfaces instances: %w", err)
 	}
-	records = ec2MergeSynthesized(records, synthesized)
+	natInterfaces, err := p.ec2LegacyNatInterfaces(ctx, reqCtx)
+	if err != nil {
+		return nil, err
+	}
+	records = ec2MergeSynthesized(records, append(synthesized, natInterfaces...))
 	// Ordered by ID, so a page boundary names the same interface on every call.
 	sort.Slice(records, func(i, j int) bool {
 		return records[i].NetworkInterfaceID < records[j].NetworkInterfaceID

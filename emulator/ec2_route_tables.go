@@ -733,7 +733,8 @@ func (p *EC2Plugin) disassociateRouteTable(reqCtx *RequestContext, req *AWSReque
 // observed wording, "The routeTable 'rtb-…' has dependencies and cannot be deleted."
 // (ansible/ansible#8666, localstack/aws-cdk-local#52); no AWS page publishes one. A gateway
 // association holds the table the same way a subnet association does. The main route table goes
-// with its VPC ([EC2Plugin.vpcDependents]).
+// with its VPC ([EC2Plugin.vpcDependents]). A gateway endpoint associated with the table stops
+// listing it ([EC2Plugin.dropEndpointRouteTable]).
 func (p *EC2Plugin) deleteRouteTable(reqCtx *RequestContext, req *AWSRequest) (*AWSResponse, error) {
 	rtbID := req.Params["RouteTableId"]
 	if rtbID == "" {
@@ -757,8 +758,12 @@ func (p *EC2Plugin) deleteRouteTable(reqCtx *RequestContext, req *AWSRequest) (*
 			HTTPStatus: http.StatusBadRequest,
 		}
 	}
-	if err := p.state.Delete(ctx, ec2Namespace, key); err != nil {
-		return nil, fmt.Errorf("ec2 deleteRouteTable: %w", err)
+	j := p.newWriteJournal(ctx)
+	if err := p.dropEndpointRouteTable(ctx, j, reqCtx, rtbID); err != nil {
+		return nil, j.fail(fmt.Errorf("ec2 deleteRouteTable: %w", err))
+	}
+	if err := j.del(key); err != nil {
+		return nil, j.fail(fmt.Errorf("ec2 deleteRouteTable: %w", err))
 	}
 	type response struct {
 		XMLName xml.Name `xml:"DeleteRouteTableResponse"`

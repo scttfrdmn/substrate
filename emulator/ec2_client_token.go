@@ -209,12 +209,28 @@ func (p *EC2Plugin) lookupClientToken(reqCtx *RequestContext, t ec2ClientToken) 
 // recordClientToken records, under each of t's scopes, that t's request created resourceID and
 // memberIDs. It writes nothing when the request carried no token.
 func (p *EC2Plugin) recordClientToken(reqCtx *RequestContext, t ec2ClientToken, resourceID string, memberIDs []string) error {
+	return t.record(reqCtx, resourceID, memberIDs, func(key string, rec ec2ClientTokenRecord) error {
+		return p.putEC2Record(context.Background(), key, rec)
+	})
+}
+
+// recordClientToken is [EC2Plugin.recordClientToken] through j, so a request that fails after it,
+// or part way through its scopes, restores every key it wrote with the request's other records.
+func (j *ec2WriteJournal) recordClientToken(reqCtx *RequestContext, t ec2ClientToken, resourceID string, memberIDs []string) error {
+	return t.record(reqCtx, resourceID, memberIDs, func(key string, rec ec2ClientTokenRecord) error {
+		return j.put(key, rec)
+	})
+}
+
+// record writes, through put, what t's request created under each of t's scopes; nothing when the
+// request carried no token.
+func (t ec2ClientToken) record(reqCtx *RequestContext, resourceID string, memberIDs []string, put func(key string, rec ec2ClientTokenRecord) error) error {
 	if !t.present() {
 		return nil
 	}
 	rec := ec2ClientTokenRecord{Fingerprint: t.fingerprint, ResourceID: resourceID, MemberIDs: memberIDs, Zone: t.zone}
 	for _, key := range t.keys(reqCtx.AccountID, reqCtx.Region) {
-		if err := p.putEC2Record(context.Background(), key, rec); err != nil {
+		if err := put(key, rec); err != nil {
 			return fmt.Errorf("ec2 record client token: %w", err)
 		}
 	}

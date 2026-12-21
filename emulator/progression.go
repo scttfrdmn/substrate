@@ -213,6 +213,13 @@ func (pg progression[S]) reset(ctx context.Context, state StateManager, id strin
 	return nil
 }
 
+// counterKey returns the namespace and key of one resource's countdown counter, which
+// [progression.reset] deletes, for a caller that deletes it through a write journal of its own
+// so a request that fails later restores the countdown with its other records.
+func (pg progression[S]) counterKey(id string) (namespace, key string) {
+	return pg.namespace, progressionObservedKey(id)
+}
+
 // clearObservations resets the countdown of every resource a seed governs: one for an ID-scoped
 // seed, every resource for the wildcard, which sweeps the counter prefix because the counters are
 // per resource by design.

@@ -63,6 +63,12 @@ type EC2NetworkInterfaceRecord struct {
 	// Attachment is the interface's attachment to an instance, nil when it is available.
 	Attachment *EC2NetworkInterfaceAttachment `json:"attachment,omitempty"`
 
+	// RequesterManaged records an interface an AWS service created and manages for a resource it
+	// holds — a NAT gateway or an interface VPC endpoint — and RequesterID the service's ID
+	// (ec2_requester_managed_eni.go).
+	RequesterManaged bool   `json:"requester_managed,omitempty"`
+	RequesterID      string `json:"requester_id,omitempty"`
+
 	// Tags are the interface's tags, from TagSpecification.N with ResourceType
 	// network-interface or from CreateTags.
 	Tags []EC2Tag `json:"tags,omitempty"`
@@ -147,6 +153,7 @@ type ec2NetworkInterfaceItem struct {
 	AvailabilityZone   string                    `xml:"availabilityZone,omitempty"`
 	Description        string                    `xml:"description,omitempty"`
 	OwnerID            string                    `xml:"ownerId"`
+	RequesterID        string                    `xml:"requesterId,omitempty"`
 	RequesterManaged   *bool                     `xml:"requesterManaged,omitempty"`
 	Status             string                    `xml:"status"`
 	PrivateIPAddress   string                    `xml:"privateIpAddress,omitempty"`
@@ -322,7 +329,7 @@ func (p *EC2Plugin) ec2NetworkInterfaces(ctx context.Context, acct, region strin
 // ended: substrate's attachments and detachments complete within the request that makes them.
 func (p *EC2Plugin) ec2NetworkInterfaceItemFor(reqCtx *RequestContext, rec EC2NetworkInterfaceRecord, forInstance bool) ec2NetworkInterfaceItem {
 	sdc := !rec.SourceDestCheckDisabled
-	falseVal := false
+	requesterManaged := rec.RequesterManaged
 	item := ec2NetworkInterfaceItem{
 		NetworkInterfaceID: rec.NetworkInterfaceID,
 		SubnetID:           rec.SubnetID,
@@ -341,7 +348,8 @@ func (p *EC2Plugin) ec2NetworkInterfaceItemFor(reqCtx *RequestContext, rec EC2Ne
 	}
 	if !forInstance {
 		item.AvailabilityZone = rec.AvailabilityZone
-		item.RequesterManaged = &falseVal
+		item.RequesterManaged = &requesterManaged
+		item.RequesterID = rec.RequesterID
 		item.Tags = ec2TagSet(rec.Tags)
 	}
 	if a := rec.Attachment; a != nil {
@@ -355,7 +363,7 @@ func (p *EC2Plugin) ec2NetworkInterfaceItemFor(reqCtx *RequestContext, rec EC2Ne
 		}
 		if !forInstance {
 			att.InstanceID = a.InstanceID
-			att.InstanceOwnerID = rec.AccountID
+			att.InstanceOwnerID = ec2AttachmentOwner(rec)
 		}
 		item.Attachment = att
 	}
@@ -373,6 +381,16 @@ func (p *EC2Plugin) ec2NetworkInterfaceItemFor(reqCtx *RequestContext, rec EC2Ne
 		})
 	}
 	return item
+}
+
+// ec2AttachmentOwner is the instanceOwnerId rec's attachment reports: the account for an
+// interface attached to one of its instances, and amazon-aws for a requester-managed interface,
+// whose attachment is the managing service's.
+func ec2AttachmentOwner(rec EC2NetworkInterfaceRecord) string {
+	if rec.RequesterManaged {
+		return ec2RequesterManagedOwner
+	}
+	return rec.AccountID
 }
 
 // ec2NetworkInterfaceItems renders an instance's networkInterfaceSet from its interfaces.

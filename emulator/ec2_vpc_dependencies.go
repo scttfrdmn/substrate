@@ -20,8 +20,8 @@ import (
 // Through v0.127.0 DeleteVpc removed the VPC record and nothing else, whatever it still held, so
 // a teardown that ran in the wrong order passed here and failed against AWS, and the subnets,
 // groups and route tables it left behind stayed listed. The check below covers every dependent
-// substrate stores, network interfaces among them (#1522); the ones it does not store (VPC
-// endpoints, peering connections, egress-only gateways) cannot block a delete here.
+// substrate stores, network interfaces (#1522), VPC endpoints (#1718) and VPC peering connections
+// (#1719) among them; egress-only gateways, which it does not store, cannot block a delete here.
 
 // ec2DependencyViolationError is DependencyViolation, the client-error table's code for "The
 // specified object has dependent resources." The message is that gloss's first sentence; no
@@ -252,7 +252,8 @@ func ec2ScanRecords[T any](ctx context.Context, state StateManager, prefix strin
 
 // vpcDependents reports whether vpcID still holds anything AWS requires to be gone before
 // DeleteVpc, and returns the state keys of what the delete itself removes: the default security
-// group, the main route table, the default network ACL and the VPC's flow logs.
+// group, the main route table, the default network ACL, the VPC's flow logs and its deleted VPC
+// endpoints. A VPC endpoint not yet deleted holds the VPC ([EC2Plugin.vpcEndpointDependents]).
 //
 // A dependent is a subnet, an attached internet gateway, a security group other than the
 // default one ([ec2IsDefaultSecurityGroup]), a route table that is not the main one, a network
@@ -310,6 +311,13 @@ func (p *EC2Plugin) vpcDependents(reqCtx *RequestContext, vpcID string) (bool, [
 	}); err != nil {
 		return false, owned, fmt.Errorf("ec2 deleteVpc NAT gateways: %w", err)
 	}
+	// A VPC endpoint not yet deleted holds the VPC; a deleted one goes with it (#1718).
+	vpceHeld, vpceOwned, err := p.vpcEndpointDependents(ctx, reqCtx, vpcID)
+	if err != nil {
+		return false, owned, err
+	}
+	held = held || vpceHeld
+	owned = append(owned, vpceOwned...)
 	// A network ACL other than the default one holds the VPC; the default one and the VPC's flow
 	// logs go with it (#1614).
 	aclHeld, aclOwned, err := p.vpcNetworkControlDependents(ctx, reqCtx, vpcID)

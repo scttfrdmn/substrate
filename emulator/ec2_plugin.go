@@ -421,6 +421,23 @@ func (p *EC2Plugin) HandleRequest(ctx *RequestContext, req *AWSRequest) (resp *A
 		return p.describeFlowLogs(ctx, req)
 	case "DeleteFlowLogs":
 		return p.deleteFlowLogs(ctx, req)
+	// VPC endpoints and prefix lists (#1718)
+	case "CreateVpcEndpoint":
+		return p.createVpcEndpoint(ctx, req)
+	case "DescribeVpcEndpoints":
+		return p.describeVpcEndpoints(ctx, req)
+	case "ModifyVpcEndpoint":
+		return p.modifyVpcEndpoint(ctx, req)
+	case "DeleteVpcEndpoints":
+		return p.deleteVpcEndpoints(ctx, req)
+	case "DescribeVpcEndpointServices":
+		return p.describeVpcEndpointServices(ctx, req)
+	case "DescribePrefixLists":
+		return p.describePrefixLists(ctx, req)
+	case "DescribeManagedPrefixLists":
+		return p.describeManagedPrefixLists(ctx, req)
+	case "GetManagedPrefixListEntries":
+		return p.getManagedPrefixListEntries(ctx, req)
 	default:
 		return nil, unknownActionError(p.Name(), action)
 	}
@@ -3460,7 +3477,8 @@ func (p *EC2Plugin) createRoute(reqCtx *RequestContext, req *AWSRequest) (*AWSRe
 // canonicalised as CreateRoute canonicalises it — the stored route is in canonical form — and then
 // matched exactly, "The value that you provide must match the CIDR of an existing route in the
 // table"; a destination no route carries is InvalidRoute.NotFound. The target is resolved the
-// way CreateRoute resolves it (#1187).
+// way CreateRoute resolves it (#1187). A gateway endpoint's route is the endpoint's to change and
+// is refused ([EC2Plugin.refuseEndpointRouteChange]).
 func (p *EC2Plugin) replaceRoute(reqCtx *RequestContext, req *AWSRequest) (*AWSResponse, error) {
 	p.sgMu.Lock()
 	defer p.sgMu.Unlock()
@@ -3492,6 +3510,9 @@ func (p *EC2Plugin) replaceRoute(reqCtx *RequestContext, req *AWSRequest) (*AWSR
 	found := false
 	for i := range rtb.Routes {
 		if dest.matches(rtb.Routes[i]) {
+			if err := p.refuseEndpointRouteChange(reqCtx, rtbID, rtb.Routes[i]); err != nil {
+				return nil, err
+			}
 			ec2SetRouteTarget(&rtb.Routes[i], target)
 			rtb.Routes[i].State = state
 			found = true
@@ -3653,7 +3674,8 @@ func (p *EC2Plugin) replaceRouteTableAssociation(reqCtx *RequestContext, req *AW
 // The IPv4 destination is canonicalised as CreateRoute stores it, so the 100.68.0.18/18 a route
 // was created with deletes the 100.68.0.0/18 it was stored as. A destination no route carries is
 // InvalidRoute.NotFound, whose client-error-table gloss reads "Ensure that you indicate the exact
-// CIDR range for the route in the request".
+// CIDR range for the route in the request". A gateway endpoint's route is the endpoint's to
+// remove and is refused ([EC2Plugin.refuseEndpointRouteChange]).
 func (p *EC2Plugin) deleteRoute(reqCtx *RequestContext, req *AWSRequest) (*AWSResponse, error) {
 	p.sgMu.Lock()
 	defer p.sgMu.Unlock()
@@ -3678,6 +3700,10 @@ func (p *EC2Plugin) deleteRoute(reqCtx *RequestContext, req *AWSRequest) (*AWSRe
 	for _, r := range rtb.Routes {
 		if !dest.matches(r) {
 			newRoutes = append(newRoutes, r)
+			continue
+		}
+		if err := p.refuseEndpointRouteChange(reqCtx, rtbID, r); err != nil {
+			return nil, err
 		}
 	}
 	if len(newRoutes) == len(rtb.Routes) {
@@ -3997,6 +4023,8 @@ func ec2TaggableResource(state StateManager, reqCtx *RequestContext, id string) 
 		return ec2Taggable{stateKey: ec2DHCPOptionsKey(acct, region, id), arnType: "dhcp-options", arnID: id}, true
 	case strings.HasPrefix(id, "fl-"):
 		return ec2Taggable{stateKey: ec2FlowLogKey(acct, region, id), arnType: "vpc-flow-log", arnID: id}, true
+	case strings.HasPrefix(id, "vpce-"):
+		return ec2Taggable{stateKey: ec2VpcEndpointKey(acct, region, id), arnType: "vpc-endpoint", arnID: id}, true
 	case strings.HasPrefix(id, "eipalloc-"):
 		// elastic-ip, and the ARN carries the allocation ID — which is the ID CreateTags
 		// takes for an address, so no translation is needed here either.
@@ -6533,11 +6561,12 @@ func (p *EC2Plugin) describeAddresses(reqCtx *RequestContext, req *AWSRequest) (
 // --- NAT Gateway operations ---
 
 // ec2NatAddrItem is one natGatewayAddressSet item. networkInterfaceId, which both published
-// samples carry, is not modeled: substrate creates no network interface for a NAT gateway.
+// samples carry, is the gateway's requester-managed interface (ec2_requester_managed_eni.go).
 type ec2NatAddrItem struct {
-	AllocationID string `xml:"allocationId,omitempty"`
-	PublicIP     string `xml:"publicIp,omitempty"`
-	PrivateIP    string `xml:"privateIp"`
+	NetworkInterfaceID string `xml:"networkInterfaceId,omitempty"`
+	AllocationID       string `xml:"allocationId,omitempty"`
+	PublicIP           string `xml:"publicIp,omitempty"`
+	PrivateIP          string `xml:"privateIp"`
 }
 
 // ec2NatItem is the NatGateway element CreateNatGateway and DescribeNatGateways answer.
@@ -6569,9 +6598,10 @@ func ec2NatItemFor(gw EC2NATGateway, observed ec2NatObservation) ec2NatItem {
 		ConnectivityType: gw.ConnectivityType,
 		CreateTime:       gw.CreateTime,
 		Addresses: []ec2NatAddrItem{{
-			AllocationID: gw.AllocationID,
-			PublicIP:     gw.PublicIP,
-			PrivateIP:    gw.PrivateIP,
+			NetworkInterfaceID: ec2NatInterfaceID(gw),
+			AllocationID:       gw.AllocationID,
+			PublicIP:           gw.PublicIP,
+			PrivateIP:          gw.PrivateIP,
 		}},
 		Tags: ec2TagSet(gw.Tags),
 	}
@@ -6691,18 +6721,25 @@ func (p *EC2Plugin) createNatGateway(reqCtx *RequestContext, req *AWSRequest) (*
 	}
 
 	natID := generateNATGatewayID(reqCtx.IDs)
-	addrTxn.setHolder(subnetID, privateIP, natID)
+	// The gateway's requester-managed interface holds the address (#1739). Its IDs come from the
+	// interface side stream, after the gateway's own, so the main stream's draws — the gateway ID
+	// and every later one — are the ones a recorded event log carries.
+	interfaceIDs := reqCtx.IDs.Stream(ec2InterfaceStream)
+	eniID := generateENIID(interfaceIDs)
+	attachmentID := generateManagedAttachmentID(interfaceIDs)
+	addrTxn.setHolder(subnetID, privateIP, eniID)
 
 	gw := EC2NATGateway{
-		NatGatewayID:     natID,
-		SubnetID:         subnetID,
-		VPCID:            subnet.VPCID,
-		PrivateIP:        privateIP,
-		State:            "available",
-		ConnectivityType: connectivityType,
-		CreateTime:       p.tc.Now().UTC().Format(time.RFC3339),
-		AccountID:        reqCtx.AccountID,
-		Region:           reqCtx.Region,
+		NatGatewayID:       natID,
+		SubnetID:           subnetID,
+		VPCID:              subnet.VPCID,
+		PrivateIP:          privateIP,
+		NetworkInterfaceID: eniID,
+		State:              "available",
+		ConnectivityType:   connectivityType,
+		CreateTime:         p.tc.Now().UTC().Format(time.RFC3339),
+		AccountID:          reqCtx.AccountID,
+		Region:             reqCtx.Region,
 	}
 	if eip != nil {
 		gw.AllocationID = allocationID
@@ -6721,6 +6758,9 @@ func (p *EC2Plugin) createNatGateway(reqCtx *RequestContext, req *AWSRequest) (*
 	}
 	if err := p.appendToList(reqCtx.AccountID+"/"+reqCtx.Region, "nat_ids", natID); err != nil {
 		return nil, err
+	}
+	if err := p.putNetworkInterface(context.Background(), ec2NatGatewayInterface(reqCtx, subnet, gw, attachmentID)); err != nil {
+		return nil, fmt.Errorf("ec2 createNatGateway network interface: %w", err)
 	}
 	if err := addrTxn.commit(); err != nil {
 		return nil, err
@@ -6920,10 +6960,18 @@ func (p *EC2Plugin) deleteNatGateway(reqCtx *RequestContext, req *AWSRequest) (*
 	if unmarshalErr := json.Unmarshal(data, &gw); unmarshalErr != nil {
 		return nil, fmt.Errorf("ec2 deleteNatGateway unmarshal: %w", unmarshalErr)
 	}
-	// A deleted gateway no longer holds its address (#1592).
+	// A deleted gateway no longer holds its address (#1592), and its requester-managed interface is
+	// deleted with it (#1739). The address is held by the interface, or by the gateway itself in a
+	// subnet whose address book an older build wrote.
 	if gw.State != "deleted" {
 		addrTxn := p.beginAddrTxn(reqCtx)
-		releaseErr := addrTxn.release(gw.SubnetID, []string{gw.PrivateIP}, gw.NatGatewayID)
+		eniID := ec2NatInterfaceID(gw)
+		releaseErr := addrTxn.release(gw.SubnetID, []string{gw.PrivateIP}, gw.NatGatewayID, eniID)
+		if releaseErr == nil && gw.NetworkInterfaceID != "" {
+			if err := p.state.Delete(context.Background(), ec2Namespace, ec2ENIKey(reqCtx.AccountID, reqCtx.Region, eniID)); err != nil {
+				releaseErr = fmt.Errorf("ec2 deleteNatGateway network interface: %w", err)
+			}
+		}
 		if releaseErr == nil {
 			releaseErr = addrTxn.commit()
 		}

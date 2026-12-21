@@ -557,6 +557,8 @@ func (s *Server) buildRouter() *chi.Mux {
 		cp.Delete("/v1/ec2/snapshot-status", s.handleEC2ClearSnapshotStatus)
 		cp.Post("/v1/ec2/instance-state", s.handleEC2SeedInstanceState)
 		cp.Delete("/v1/ec2/instance-state", s.handleEC2ClearInstanceState)
+		cp.Post("/v1/ec2/vpc-endpoint-state", s.handleEC2SeedVpcEndpointState)
+		cp.Delete("/v1/ec2/vpc-endpoint-state", s.handleEC2ClearVpcEndpointState)
 		cp.Post("/v1/batch/job-status", s.handleBatchSeedJobStatus)
 		cp.Delete("/v1/batch/job-status", s.handleBatchClearJobStatus)
 		cp.Post("/v1/omics/run-status", s.handleOmicsSeedRunStatus)

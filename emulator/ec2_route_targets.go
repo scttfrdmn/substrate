@@ -181,11 +181,12 @@ func ec2ParseRouteTarget(params map[string]string, localTarget bool) (EC2Route, 
 // resolveRouteTarget refuses a target naming a resource substrate stores that does not exist,
 // with that resource's NotFound code: an internet gateway (InvalidGatewayID.NotFound, see
 // [ec2RouteGatewayIDKind]), a NAT gateway, an instance or a VPC peering connection
-// ([EC2Plugin.vpcPeeringRouteState]).
+// ([EC2Plugin.vpcPeeringRouteState]). A VpcEndpointId naming a stored gateway or interface VPC
+// endpoint is InvalidParameter, since only a Gateway Load Balancer endpoint can be a target.
 //
 // The other targets are stored unresolved, because substrate holds no record of their type:
 // a virtual private gateway (a GatewayId that is not igw-), a transit gateway, an egress-only
-// internet gateway, a VPC endpoint, a carrier or local gateway, a core
+// internet gateway, a Gateway Load Balancer endpoint, a carrier or local gateway, a core
 // network or an ODB network. NetworkInterfaceId is in that list too until substrate models
 // network interfaces as their own records (#1522).
 //
@@ -213,6 +214,21 @@ func (p *EC2Plugin) resolveRouteTarget(reqCtx *RequestContext, rtb EC2RouteTable
 			return "", fmt.Errorf("ec2 resolve route target %s: %w", route.GatewayID, err)
 		}
 		return ec2RouteActive, ec2RequireResource(ec2RouteGatewayIDKind, route.GatewayID, data != nil)
+	case strings.HasPrefix(route.GatewayID, "vpce-"):
+		// API_CreateRoute's VpcEndpointId is "Supported for Gateway Load Balancer endpoints only".
+		// Substrate stores gateway and interface endpoints (#1718) and no Gateway Load Balancer
+		// ones, so a vpce- ID naming a stored endpoint names one that cannot be a route target and
+		// is refused, with InvalidParameter and a message of substrate's own; any other is stored
+		// unresolved, as a Gateway Load Balancer endpoint substrate holds no record of.
+		ep, found, err := p.loadVpcEndpoint(ctx, reqCtx, route.GatewayID)
+		if err != nil {
+			return "", fmt.Errorf("ec2 resolve route target %s: %w", route.GatewayID, err)
+		}
+		if found {
+			return "", ec2VpcEndpointInvalidParameter("The route target " + ep.VpcEndpointID + " is a " +
+				ep.VpcEndpointType + " endpoint; only a Gateway Load Balancer endpoint can be one.")
+		}
+		return ec2RouteActive, nil
 	case route.NatGatewayID != "":
 		data, err := p.state.Get(ctx, ec2Namespace, "nat:"+scope+route.NatGatewayID)
 		if err != nil {
