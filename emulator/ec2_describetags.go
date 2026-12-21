@@ -42,9 +42,8 @@ func ec2StatePrefix(namespace, accountID, region string) string {
 
 // ec2StateKeyTail returns the last path segment of an EC2 state key.
 //
-// For seventeen of the nineteen namespaces in [ec2TagScanTargets] that segment is the
-// resource's own ID, which is both what a caller passes to CreateTags and what AWS's
-// TagDescription reports. For the other two it is the resource's *name* — a placement group
+// For every namespace in [ec2TagScanTargets] but two, that segment is the resource's own ID,
+// which is both what a caller passes to CreateTags and what AWS's TagDescription reports. For the other two it is the resource's *name* — a placement group
 // and a key pair are keyed by name — which is why [ec2TagScanTarget.idMember] exists and why
 // this function is named for what it returns rather than for what it usually means.
 func ec2StateKeyTail(key string) string {
@@ -73,6 +72,10 @@ type ec2TagScanTarget struct {
 	// ID out of the record: reporting the tail would name a placement group by its group
 	// name, which is not an ID a caller can pass back to CreateTags.
 	idMember string
+	// hidden reports whether a record the caller can no longer see is to be left out, for a
+	// type whose describe stops listing a resource before its record goes. Nil for a type
+	// whose every record is visible.
+	hidden func(p *EC2Plugin, ctx context.Context, reqCtx *RequestContext, key string) bool
 }
 
 // ec2TagScanTargets is every resource type DescribeTags reads tags from.
@@ -108,6 +111,7 @@ func ec2TagScanTargets() []ec2TagScanTarget {
 		{namespace: "volume", resourceType: "volume"},
 		{namespace: "vpc", resourceType: "vpc"},
 		{namespace: "flowlog", resourceType: "vpc-flow-log"},
+		{namespace: "pcx", resourceType: ec2VpcPeeringResourceType, hidden: (*EC2Plugin).vpcPeeringTagsHidden},
 	}
 }
 
@@ -214,6 +218,10 @@ func (p *EC2Plugin) describeTags(reqCtx *RequestContext, req *AWSRequest) (*AWSR
 // type-agnostic shape [ec2ApplyTagsToResource] writes and [ec2AuthzTagsFor] reads,
 // and a name-keyed type's ID member is named by the target rather than by a Go type.
 //
+// A resource its own describe has stopped listing — a VPC peering connection past its
+// lifecycle's visibility — is left out too, so DescribeTags never names a resource that
+// describe answers NotFound for.
+//
 // A record that cannot be read or decoded is skipped rather than failing the request: a
 // partial answer names the resources it could read, where an error names none of them, and
 // a single unparseable record would otherwise make DescribeTags unusable. A failed List is
@@ -229,6 +237,9 @@ func (p *EC2Plugin) scanTags(ctx context.Context, reqCtx *RequestContext, filter
 		for _, key := range keys {
 			data, getErr := p.state.Get(ctx, ec2Namespace, key)
 			if getErr != nil || data == nil {
+				continue
+			}
+			if target.hidden != nil && target.hidden(p, ctx, reqCtx, key) {
 				continue
 			}
 			var record map[string]json.RawMessage

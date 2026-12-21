@@ -37,8 +37,8 @@ func tfProviderVersion(t *testing.T, src string) string {
 // tfAddresses is every address `terraform state list` reports after the apply: the
 // fourteen kinds of resource the roadmap review applied (#1597), the bucket's public-access
 // block and default encryption, the VPC's network controls (#1614), an EC2 instance and the
-// public parameter naming its AMI (#1738), and the policy documents the IAM resources are built
-// from.
+// public parameter naming its AMI (#1738), its peering with a VPC in a second Region (#1719), and
+// the policy documents the IAM resources are built from.
 var tfAddresses = []string{
 	"data.aws_iam_policy_document.assume_flow_logs",
 	"data.aws_iam_policy_document.assume_lambda",
@@ -54,6 +54,10 @@ var tfAddresses = []string{
 	"aws_network_acl_rule.https_in",
 	"aws_vpc_dhcp_options.main",
 	"aws_vpc_dhcp_options_association.main",
+	"aws_route.to_peer",
+	"aws_vpc.peer",
+	"aws_vpc_peering_connection.peer",
+	"aws_vpc_peering_connection_accepter.peer",
 	"aws_cloudwatch_event_rule.nightly",
 	"aws_cloudwatch_log_group.handler",
 	"aws_cloudwatch_metric_alarm.queue_depth",

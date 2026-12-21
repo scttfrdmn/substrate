@@ -293,6 +293,11 @@ func (p *EC2Plugin) describeRouteTables(reqCtx *RequestContext, req *AWSRequest)
 		if !ids.match(rtb.RouteTableID) {
 			continue
 		}
+		// A route to a peering connection reports the connection's state now, for the filters and
+		// the answer alike.
+		if err := p.refreshVpcPeeringRouteStates(context.Background(), reqCtx, &rtb); err != nil {
+			return nil, fmt.Errorf("ec2 describeRouteTables: %w", err)
+		}
 		if !ec2RouteTableMatchesFilters(rtb, filters) {
 			continue
 		}

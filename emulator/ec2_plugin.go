@@ -303,6 +303,19 @@ func (p *EC2Plugin) HandleRequest(ctx *RequestContext, req *AWSRequest) (resp *A
 		return p.describeNatGateways(ctx, req)
 	case "DeleteNatGateway":
 		return p.deleteNatGateway(ctx, req)
+	// VPC peering operations (#1719)
+	case "CreateVpcPeeringConnection":
+		return p.createVpcPeeringConnection(ctx, req)
+	case "AcceptVpcPeeringConnection":
+		return p.acceptVpcPeeringConnection(ctx, req)
+	case "RejectVpcPeeringConnection":
+		return p.rejectVpcPeeringConnection(ctx, req)
+	case "DeleteVpcPeeringConnection":
+		return p.deleteVpcPeeringConnection(ctx, req)
+	case "DescribeVpcPeeringConnections":
+		return p.describeVpcPeeringConnections(ctx, req)
+	case "ModifyVpcPeeringConnectionOptions":
+		return p.modifyVpcPeeringConnectionOptions(ctx, req)
 	// Region operations
 	case "DescribeRegions":
 		return p.describeRegions(ctx, req)
@@ -2443,13 +2456,21 @@ func (p *EC2Plugin) deleteVPC(reqCtx *RequestContext, req *AWSRequest) (*AWSResp
 	if held {
 		return nil, ec2DependencyViolationError()
 	}
+	// The VPC's peering connections are deleted first and taken back if the VPC's own records then
+	// fail to go, so a DeleteVpc refused by a store failure leaves the VPC and its connections as
+	// they were, and a deleted VPC leaves no connection live; see
+	// [EC2Plugin.deleteVPCPeeringConnections].
+	undoPeerings, err := p.deleteVPCPeeringConnections(context.Background(), reqCtx, vpcID)
+	if err != nil {
+		return nil, err
+	}
 	for _, k := range owned {
 		if err := p.state.Delete(context.Background(), ec2Namespace, k); err != nil {
-			return nil, fmt.Errorf("ec2 deleteVpc %s: %w", k, err)
+			return nil, undoPeerings(fmt.Errorf("ec2 deleteVpc %s: %w", k, err))
 		}
 	}
 	if err := p.state.Delete(context.Background(), ec2Namespace, key); err != nil {
-		return nil, fmt.Errorf("ec2 deleteVpc: %w", err)
+		return nil, undoPeerings(fmt.Errorf("ec2 deleteVpc: %w", err))
 	}
 	// A deleted default VPC stays deleted: the tombstone stops the next request re-seeding it,
 	// as a real account does not get one back until CreateDefaultVpc (#1464).
@@ -3398,13 +3419,13 @@ func (p *EC2Plugin) createRoute(reqCtx *RequestContext, req *AWSRequest) (*AWSRe
 	if err != nil {
 		return nil, err
 	}
-	state, err := p.resolveRouteTarget(reqCtx, route)
-	if err != nil {
-		return nil, err
-	}
 	var rtb EC2RouteTable
 	if unmarshalErr := json.Unmarshal(data, &rtb); unmarshalErr != nil {
 		return nil, fmt.Errorf("ec2 createRoute unmarshal: %w", unmarshalErr)
+	}
+	state, err := p.resolveRouteTarget(reqCtx, rtb, route)
+	if err != nil {
+		return nil, err
 	}
 	for _, existing := range rtb.Routes {
 		if dest.matches(existing) {
@@ -3460,13 +3481,13 @@ func (p *EC2Plugin) replaceRoute(reqCtx *RequestContext, req *AWSRequest) (*AWSR
 	if err != nil {
 		return nil, err
 	}
-	state, err := p.resolveRouteTarget(reqCtx, target)
-	if err != nil {
-		return nil, err
-	}
 	var rtb EC2RouteTable
 	if unmarshalErr := json.Unmarshal(data, &rtb); unmarshalErr != nil {
 		return nil, fmt.Errorf("ec2 replaceRoute unmarshal: %w", unmarshalErr)
+	}
+	state, err := p.resolveRouteTarget(reqCtx, rtb, target)
+	if err != nil {
+		return nil, err
 	}
 	found := false
 	for i := range rtb.Routes {
@@ -4057,6 +4078,12 @@ func ec2TaggableResource(state StateManager, reqCtx *RequestContext, id string) 
 		return ec2Taggable{
 			stateKey: ec2KeyPairStateKey(acct, region, name),
 			arnType:  "key-pair", arnID: name,
+		}, true
+	case strings.HasPrefix(id, "pcx-"):
+		// A VPC peering connection's tags are per side: the caller's copy is the one tagged.
+		return ec2Taggable{
+			stateKey: ec2VpcPeeringKey(acct, region, id),
+			arnType:  ec2VpcPeeringResourceType, arnID: id,
 		}, true
 	default:
 		return ec2Taggable{}, false

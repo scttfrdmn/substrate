@@ -583,6 +583,8 @@ func (s *Server) buildRouter() *chi.Mux {
 		cp.Delete("/v1/lambda/role-propagation", s.handleLambdaClearRolePropagation)
 		cp.Post("/v1/ec2/nat-gateway-state", s.handleEC2SeedNatGatewayState)
 		cp.Delete("/v1/ec2/nat-gateway-state", s.handleEC2ClearNatGatewayState)
+		cp.Post("/v1/ec2/vpc-peering-connection-state", s.handleEC2SeedVpcPeeringState)
+		cp.Delete("/v1/ec2/vpc-peering-connection-state", s.handleEC2ClearVpcPeeringState)
 
 		// Seeded status progressions on the shared helper (#1196; emulator/progression.go).
 		cp.Post("/v1/codedeploy/deployment-status", s.handleCodeDeploySeedDeploymentStatus)

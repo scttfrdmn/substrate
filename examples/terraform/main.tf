@@ -151,6 +151,37 @@ resource "aws_flow_log" "vpc" {
   tags            = local.tags
 }
 
+# --- VPC peering (#1719) -----------------------------------------------------
+# A peering connection from the VPC to one in a second Region, requested through the
+# default provider and accepted through the peer Region's alias, as a multi-Region
+# network writes it, with a route to the peer through the connection.
+
+resource "aws_vpc" "peer" {
+  provider   = aws.peer
+  cidr_block = "10.43.0.0/16"
+  tags       = merge(local.tags, { Name = "${var.name}-peer-vpc" })
+}
+
+resource "aws_vpc_peering_connection" "peer" {
+  vpc_id      = aws_vpc.main.id
+  peer_vpc_id = aws_vpc.peer.id
+  peer_region = var.peer_region
+  tags        = merge(local.tags, { Name = "${var.name}-peering" })
+}
+
+resource "aws_vpc_peering_connection_accepter" "peer" {
+  provider                  = aws.peer
+  vpc_peering_connection_id = aws_vpc_peering_connection.peer.id
+  auto_accept               = true
+  tags                      = merge(local.tags, { Name = "${var.name}-peering" })
+}
+
+resource "aws_route" "to_peer" {
+  route_table_id            = aws_vpc.main.main_route_table_id
+  destination_cidr_block    = aws_vpc.peer.cidr_block
+  vpc_peering_connection_id = aws_vpc_peering_connection_accepter.peer.id
+}
+
 # --- IAM ----------------------------------------------------------------------
 
 data "aws_iam_policy_document" "assume_lambda" {

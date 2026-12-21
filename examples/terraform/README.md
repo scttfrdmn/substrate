@@ -7,6 +7,8 @@ secret, a CloudWatch metric alarm, an EventBridge rule, a CloudWatch Logs log gr
 function from a zip. The VPC also carries its network controls: the default network ACL, a custom
 ACL with two rules, a DHCP option set, and a flow log. An EC2 instance launches into the subnet from
 the public Amazon Linux 2023 parameter, with stop protection and a `terminate` shutdown behavior.
+The VPC is peered with a VPC in a second Region, the connection accepted through a provider alias
+for that Region, and routes to it.
 
 ## Run it
 

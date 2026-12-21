@@ -6,7 +6,7 @@
 // router does not route; `make operation-catalog-check` fails when the projection is
 // stale. See cmd/gen-operation-catalog for why this is generated and not declared (#1095).
 //
-// 72 plugins, 1330 routed operations.
+// 72 plugins, 1336 routed operations.
 //
 // Regenerate with `make operation-catalog`.
 
@@ -421,6 +421,7 @@ var routedOperations = map[string][]string{
 		"UpdateTimeToLive",
 	},
 	"ec2": {
+		"AcceptVpcPeeringConnection",
 		"AllocateAddress",
 		"AssociateAddress",
 		"AssociateDhcpOptions",
@@ -458,6 +459,7 @@ var routedOperations = map[string][]string{
 		"CreateTags",
 		"CreateVolume",
 		"CreateVpc",
+		"CreateVpcPeeringConnection",
 		"DeleteDhcpOptions",
 		"DeleteFleets",
 		"DeleteFlowLogs",
@@ -478,6 +480,7 @@ var routedOperations = map[string][]string{
 		"DeleteTags",
 		"DeleteVolume",
 		"DeleteVpc",
+		"DeleteVpcPeeringConnection",
 		"DeregisterImage",
 		"DescribeAddresses",
 		"DescribeAddressesAttribute",
@@ -513,6 +516,7 @@ var routedOperations = map[string][]string{
 		"DescribeTags",
 		"DescribeVolumes",
 		"DescribeVpcAttribute",
+		"DescribeVpcPeeringConnections",
 		"DescribeVpcs",
 		"DetachInternetGateway",
 		"DetachNetworkInterface",
@@ -532,8 +536,10 @@ var routedOperations = map[string][]string{
 		"ModifySnapshotAttribute",
 		"ModifySubnetAttribute",
 		"ModifyVpcAttribute",
+		"ModifyVpcPeeringConnectionOptions",
 		"RebootInstances",
 		"RegisterImage",
+		"RejectVpcPeeringConnection",
 		"ReleaseAddress",
 		"ReplaceNetworkAclAssociation",
 		"ReplaceNetworkAclEntry",

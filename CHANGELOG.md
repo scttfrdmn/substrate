@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- EC2: VPC peering connections across accounts and Regions — create, accept, reject, delete, describe, modify options — with seeded transitions and routes to them (#1719).
+
+### Compatibility
+
+- EC2: a route naming a `pcx-` connection that does not exist is `InvalidVpcPeeringConnectionID.NotFound`, and a route to one reports `blackhole` until the connection is `active`; a pending peering request from another account holds the accepter's VPC against `DeleteVpc` (#1719).
+
 ## [v0.136.0] - 2026-12-20
 
 ### Added

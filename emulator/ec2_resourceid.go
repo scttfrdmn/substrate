@@ -108,6 +108,13 @@ var (
 		Prefix: "nat-", NotFound: "InvalidNatGatewayID.NotFound",
 		Malformed: "NatGatewayMalformed", Noun: "NAT gateway",
 	}
+	// The client-error table spells the NotFound code with "ID" and the Malformed one with
+	// "Id". The noun is EC2's observed "The vpcPeeringConnection ID 'pcx-…' does not exist"
+	// (hashicorp/terraform-provider-aws#30423).
+	ec2VpcPeeringConnectionIDKind = ec2IDKind{
+		Prefix: "pcx-", NotFound: "InvalidVpcPeeringConnectionID.NotFound",
+		Malformed: "InvalidVpcPeeringConnectionId.Malformed", Noun: "vpcPeeringConnection",
+	}
 )
 
 // wellFormed reports whether id has the kind's prefix followed by a non-empty
@@ -215,6 +222,18 @@ func (f *ec2IDFilter) match(id string) bool {
 	}
 	f.want[id] = true
 	return true
+}
+
+// wants reports whether id is one the request names, without recording that it resolved. With
+// no explicit IDs requested, every resource is wanted. A describe that has more to decide before
+// a resource counts as found — whether the caller still sees it — asks wants first and calls
+// match once it has.
+func (f *ec2IDFilter) wants(id string) bool {
+	if len(f.want) == 0 {
+		return true
+	}
+	_, ok := f.want[id]
+	return ok
 }
 
 // matchOrNamed is [ec2IDFilter.match] for a describe whose resources a caller can also name

@@ -180,11 +180,12 @@ func ec2ParseRouteTarget(params map[string]string, localTarget bool) (EC2Route, 
 
 // resolveRouteTarget refuses a target naming a resource substrate stores that does not exist,
 // with that resource's NotFound code: an internet gateway (InvalidGatewayID.NotFound, see
-// [ec2RouteGatewayIDKind]), a NAT gateway or an instance.
+// [ec2RouteGatewayIDKind]), a NAT gateway, an instance or a VPC peering connection
+// ([EC2Plugin.vpcPeeringRouteState]).
 //
 // The other targets are stored unresolved, because substrate holds no record of their type:
-// a virtual private gateway (a GatewayId that is not igw-), a transit gateway, a VPC peering
-// connection, an egress-only internet gateway, a VPC endpoint, a carrier or local gateway, a core
+// a virtual private gateway (a GatewayId that is not igw-), a transit gateway, an egress-only
+// internet gateway, a VPC endpoint, a carrier or local gateway, a core
 // network or an ODB network. NetworkInterfaceId is in that list too until substrate models
 // network interfaces as their own records (#1522).
 //
@@ -192,14 +193,17 @@ func ec2ParseRouteTarget(params map[string]string, localTarget bool) (EC2Route, 
 // stored `blackhole`, which is what API_Route defines the state as: "The blackhole state indicates
 // that the route's target isn't available (for example, the specified gateway isn't attached to
 // the VPC, or the specified NAT instance has been terminated)." A NAT gateway counts as
-// unavailable once it is `deleting`, `deleted` or `failed` (the record keeps the settled state), and
-// an instance once it is `shutting-down` or `terminated`. Every other target is `active`. A target
-// that does not exist at all is refused rather than stored `blackhole`: the page publishes the
-// NotFound codes for that, and blackhole describes a target that exists but cannot carry traffic.
+// unavailable once it is `deleting`, `deleted` or `failed` (the record keeps the settled state), an
+// instance once it is `shutting-down` or `terminated`, and a VPC peering connection whenever it is
+// not `active`. Every other target is `active`. A target that does not exist at all is refused
+// rather than stored `blackhole`: the page publishes the NotFound codes for that, and blackhole
+// describes a target that exists but cannot carry traffic. rtb is the route table the route is
+// written to.
 //
 // The state is decided when the route is written. A route whose target goes away later keeps the
-// state it was written with (#1552).
-func (p *EC2Plugin) resolveRouteTarget(reqCtx *RequestContext, route EC2Route) (string, error) {
+// state it was written with (#1552), except a route to a VPC peering connection, whose state is
+// decided again each time the route is read ([EC2Plugin.refreshVpcPeeringRouteStates]).
+func (p *EC2Plugin) resolveRouteTarget(reqCtx *RequestContext, rtb EC2RouteTable, route EC2Route) (string, error) {
 	scope := reqCtx.AccountID + "/" + reqCtx.Region + "/"
 	ctx := context.Background()
 	switch {
@@ -243,6 +247,8 @@ func (p *EC2Plugin) resolveRouteTarget(reqCtx *RequestContext, route EC2Route) (
 			return ec2RouteBlackhole, nil
 		}
 		return ec2RouteActive, nil
+	case route.VpcPeeringConnectionID != "":
+		return p.vpcPeeringRouteState(reqCtx, rtb, route.VpcPeeringConnectionID)
 	default:
 		return ec2RouteActive, nil
 	}

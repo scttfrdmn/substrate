@@ -75,6 +75,7 @@ func TestEC2_CreateRoute_EveryTargetUnderItsOwnElement(t *testing.T) {
 	instance := ec2RunInstanceIDs(t, ts, map[string]string{
 		"Action": "RunInstances", "ImageId": ec2TestImage, "MinCount": "1", "MaxCount": "1",
 	})[0]
+	pcx := ec2CreatePeeringID(t, ts, f.vpcID, "10.64.0.0/16")
 
 	tests := []struct {
 		name   string
@@ -102,8 +103,8 @@ func TestEC2_CreateRoute_EveryTargetUnderItsOwnElement(t *testing.T) {
 			"<item><destinationCidrBlock>10.63.0.0/16</destinationCidrBlock><transitGatewayId>tgw-0123456789abcdef0" +
 				"</transitGatewayId><state>active</state><origin>CreateRoute</origin></item>"},
 		{"a VPC peering connection",
-			map[string]string{"DestinationCidrBlock": "10.64.0.0/16", "VpcPeeringConnectionId": "pcx-111aaa22"},
-			"<item><destinationCidrBlock>10.64.0.0/16</destinationCidrBlock><vpcPeeringConnectionId>pcx-111aaa22" +
+			map[string]string{"DestinationCidrBlock": "10.64.0.0/16", "VpcPeeringConnectionId": pcx},
+			"<item><destinationCidrBlock>10.64.0.0/16</destinationCidrBlock><vpcPeeringConnectionId>" + pcx +
 				"</vpcPeeringConnectionId><state>active</state><origin>CreateRoute</origin></item>"},
 		{"a Gateway Load Balancer endpoint renders as gatewayId, the element API_Route has for it",
 			map[string]string{"DestinationCidrBlock": "10.65.0.0/16", "VpcEndpointId": "vpce-0123456789abcdef0"},
@@ -238,13 +239,14 @@ func TestEC2_Route_NonCanonicalDestinationFindsItsRoute(t *testing.T) {
 	ts := newEC2TestServer(t)
 	f := newEC2RouteTableFixture(t, ts)
 	ec2OK(t, ts, f.create(map[string]string{"DestinationCidrBlock": "100.68.0.18/18", "TransitGatewayId": "tgw-0123456789abcdef0"}))
+	pcx := ec2CreatePeeringID(t, ts, f.vpcID, "10.64.0.0/16")
 
 	ec2OK(t, ts, map[string]string{
 		"Action": "ReplaceRoute", "RouteTableId": f.rtbID,
-		"DestinationCidrBlock": "100.68.0.18/18", "VpcPeeringConnectionId": "pcx-111aaa22",
+		"DestinationCidrBlock": "100.68.0.18/18", "VpcPeeringConnectionId": pcx,
 	})
 	assert.Equal(t, []string{"<item><destinationCidrBlock>100.68.0.0/18</destinationCidrBlock><vpcPeeringConnectionId>" +
-		"pcx-111aaa22</vpcPeeringConnectionId><state>active</state><origin>CreateRoute</origin></item>"}, f.routeItems(t, ts))
+		pcx + "</vpcPeeringConnectionId><state>active</state><origin>CreateRoute</origin></item>"}, f.routeItems(t, ts))
 
 	del := map[string]string{"Action": "DeleteRoute", "RouteTableId": f.rtbID, "DestinationCidrBlock": "100.68.0.18/18"}
 	ec2OK(t, ts, del)
