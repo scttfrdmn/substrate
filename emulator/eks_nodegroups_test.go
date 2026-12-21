@@ -340,3 +340,17 @@ func TestEKS_DescribeAddonVersions(t *testing.T) {
 	rest := e.ok("GET", "/addons/supported-versions?maxResults=2&nextToken="+page["nextToken"].(string), nil)
 	assert.Len(t, rest["addons"], 1)
 }
+
+// TestEKS_UpdateNodegroupVersionRefusesAL2PastOneThirtyTwo checks that an AL2 node group cannot be
+// moved past Kubernetes 1.32, the limit CreateNodegroup applies too.
+func TestEKS_UpdateNodegroupVersionRefusesAL2PastOneThirtyTwo(t *testing.T) {
+	t.Parallel()
+	e := newEKSEnv(t)
+	e.cluster("al2", map[string]any{"version": "1.33"})
+	e.ok("POST", "/clusters/al2/node-groups", e.nodegroupBody("legacy", map[string]any{"amiType": "AL2_x86_64", "version": "1.32"}))
+	msg := e.refused(400, "InvalidRequestException", "POST", "/clusters/al2/node-groups/legacy/update-version", map[string]any{})
+	assert.Equal(t, "AMI Type AL2_x86_64 is only supported for kubernetes versions 1.32 or earlier", msg)
+	e.refused(400, "InvalidRequestException", "POST", "/clusters/al2/node-groups/legacy/update-version", map[string]any{"version": "1.33"})
+	assert.Equal(t, "1.32", e.ok("GET", "/clusters/al2/node-groups/legacy", nil)["nodegroup"].(map[string]any)["version"])
+	e.ok("POST", "/clusters/al2/node-groups/legacy/update-version", map[string]any{"version": "1.32"})
+}

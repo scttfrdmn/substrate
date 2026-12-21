@@ -210,8 +210,8 @@ func (p *EKSPlugin) createNodegroup(reqCtx *RequestContext, req *AWSRequest, pp 
 		return nil, eksInvalidParameter(fmt.Sprintf("Cluster Kubernetes version %s supports the following Nodegroup Kubernetes versions: [%s]",
 			c.Version, strings.Join(allowed, ", ")), m)
 	}
-	if strings.HasPrefix(amiType, "AL2_") && eksMinor(version) > 32 {
-		return nil, eksInvalidRequest("AMI Type "+amiType+" is only supported for kubernetes versions 1.32 or earlier", m)
+	if err := eksRefuseAL2(amiType, version, m); err != nil {
+		return nil, err
 	}
 	ctx := context.Background()
 	scope := eksScope(reqCtx)
@@ -634,6 +634,9 @@ func (p *EKSPlugin) updateNodegroupVersion(reqCtx *RequestContext, req *AWSReque
 		return nil, eksInvalidParameter(fmt.Sprintf("Cluster Kubernetes version %s supports the following Nodegroup Kubernetes versions: [%s]",
 			c.Version, strings.Join(allowed, ", ")), m)
 	}
+	if err := eksRefuseAL2(ng.AMIType, version, m); err != nil {
+		return nil, err
+	}
 	kv, _ := eksLookupVersion(version)
 	release := in.ReleaseVersion
 	if release == "" {
@@ -653,6 +656,16 @@ func (p *EKSPlugin) updateNodegroupVersion(reqCtx *RequestContext, req *AWSReque
 	}
 	ng.Version, ng.ReleaseVersion = version, release
 	return p.commitNodegroupUpdate(reqCtx, ng, "VersionUpdate", params)
+}
+
+// eksRefuseAL2 refuses an Amazon Linux 2 AMI type on a Kubernetes version after 1.32, which a create
+// and a version update both are: InvalidRequestException "AMI Type AL2_x86_64 is only supported for
+// kubernetes versions 1.32 or earlier" (observed, aws/aws-cdk#39558).
+func eksRefuseAL2(amiType, version string, m *eksMembers) error {
+	if strings.HasPrefix(amiType, "AL2_") && eksMinor(version) > 32 {
+		return eksInvalidRequest("AMI Type "+amiType+" is only supported for kubernetes versions 1.32 or earlier", m)
+	}
+	return nil
 }
 
 // eksIsNotFound reports whether err is a not-found refusal, the answer a resource whose seeded

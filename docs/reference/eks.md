@@ -25,7 +25,7 @@ those against a real cluster or a local Kubernetes distribution.
 | ListNodegroups | Sorted by name, paged as ListClusters |
 | DeleteNodegroup | |
 | UpdateNodegroupConfig | `labels` (`addOrUpdateLabels`/`removeLabels`), `taints` (`addOrUpdateTaints`/`removeTaints`), any member of `scalingConfig`, `updateConfig`, `nodeRepairConfig` and `warmPoolConfig`. Records a `ConfigUpdate` with a param per changed member |
-| UpdateNodegroupVersion | `version` defaults to the cluster's and must be one the cluster accepts for a node group; `releaseVersion` defaults to that version's latest AMI; `launchTemplate` moves the group to that template version. Records a `VersionUpdate` |
+| UpdateNodegroupVersion | `version` defaults to the cluster's and must be one the cluster accepts for a node group, and an `AL2_*` node group is refused one past 1.32; `releaseVersion` defaults to that version's latest AMI; `launchTemplate` moves the group to that template version. Records a `VersionUpdate` |
 | CreateFargateProfile | `podExecutionRoleArn` and 1–5 `selectors`, each with a `namespace`. `subnets` default to the cluster's. Only one profile in a cluster may be `CREATING` or `DELETING` at a time, as the API reference states. A duplicate is `ResourceInUseException` "A Fargate Profile already exists with this name in this cluster." (observed) |
 | DescribeFargateProfile | An observation |
 | ListFargateProfiles | Paged as ListClusters |
