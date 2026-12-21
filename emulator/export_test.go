@@ -100,6 +100,21 @@ func ExtractRegionFromHostForTest(host string) string { return extractRegionFrom
 // ResolveOperationNameForTest wraps resolveOperationName for external tests.
 func ResolveOperationNameForTest(req *AWSRequest) { resolveOperationName(req) }
 
+// OperationResolverServicesForTest returns the sorted services with an operationResolvers row.
+func OperationResolverServicesForTest() []string {
+	out := make([]string, 0, len(operationResolvers))
+	for svc := range operationResolvers {
+		out = append(out, svc)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// ServiceToActionForTest returns the IAM action req authorizes as, by serviceToAction.
+func ServiceToActionForTest(req *AWSRequest) string {
+	return serviceToAction(req, req.Service, req.Operation)
+}
+
 // ExtractAccessKeyFromAuthForTest wraps extractAccessKeyFromAuth for external tests.
 func ExtractAccessKeyFromAuthForTest(authHeader string) string {
 	return extractAccessKeyFromAuth(authHeader)
