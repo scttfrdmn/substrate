@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/xml"
 	"net/http"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -77,16 +78,19 @@ func (m *vpceWriteFaults) Delete(ctx context.Context, ns, key string) error {
 	return m.StateManager.Delete(ctx, ns, key)
 }
 
-// vpceStore returns every EC2 record the store holds, keyed by its key.
+// vpceStore returns every record the store holds in the EC2 namespace and the endpoint
+// progression's, keyed by namespace and key.
 func vpceStore(t *testing.T, sm emulator.StateManager) map[string]string {
 	t.Helper()
-	keys, err := sm.List(t.Context(), "ec2", "")
-	require.NoError(t, err)
-	out := make(map[string]string, len(keys))
-	for _, key := range keys {
-		data, err := sm.Get(t.Context(), "ec2", key)
+	out := map[string]string{}
+	for _, ns := range []string{"ec2", "ec2-vpce-ctrl"} {
+		keys, err := sm.List(t.Context(), ns, "")
 		require.NoError(t, err)
-		out[key] = string(data)
+		for _, key := range keys {
+			data, err := sm.Get(t.Context(), ns, key)
+			require.NoError(t, err)
+			out[ns+"/"+key] = string(data)
+		}
 	}
 	return out
 }
@@ -182,12 +186,27 @@ func TestEC2VpcEndpoints_AFailedWriteRestoresTheStore(t *testing.T) {
 			"RouteTableId.1": w.mainRTB, "RouteTableId.2": w.rtb2, "ClientToken": "restore",
 		}
 	}
-	associateRTB2 := func(w vpceWritesWorld) {
+	associateRTB2 := func(_ *testing.T, w vpceWritesWorld) {
 		w.call(map[string]string{"Action": "ModifyVpcEndpoint", "VpcEndpointId": w.gw.ID, "AddRouteTableId.1": w.rtb2})
+	}
+	// countdownStarted seeds every endpoint's progression and spends one observation of each, so
+	// each endpoint's countdown counter holds a value the request must put back.
+	countdownStarted := func(t *testing.T, w vpceWritesWorld) {
+		require.Equal(t, http.StatusOK, vpceSeed(t, w.ts, `{"vpcEndpointId":"*","pendingObservations":3}`))
+		vpceDescribe(t, w.vpceFixture, nil)
+	}
+	interfaceMove := func(w vpceWritesWorld) map[string]string {
+		return map[string]string{
+			"Action": "ModifyVpcEndpoint", "VpcEndpointId": w.ifc.ID, "RemoveSubnetId.1": w.subnetA,
+			"AddSubnetId.1": w.subnetB,
+		}
+	}
+	deleteBoth := func(w vpceWritesWorld) map[string]string {
+		return map[string]string{"Action": "DeleteVpcEndpoints", "VpcEndpointId.1": w.gw.ID, "VpcEndpointId.2": w.ifc.ID}
 	}
 	cases := []struct {
 		name  string
-		prep  func(w vpceWritesWorld)
+		prep  func(t *testing.T, w vpceWritesWorld)
 		call  func(w vpceWritesWorld) map[string]string
 		rules []vpceFaultRule
 	}{
@@ -196,6 +215,8 @@ func TestEC2VpcEndpoints_AFailedWriteRestoresTheStore(t *testing.T) {
 		{"create, the address books", nil, interfaceCreate, []vpceFaultRule{{method: "Put", prefix: "ipalloc:", skip: 1}}},
 		{"create, the second route", nil, gatewayCreate, []vpceFaultRule{{method: "Put", prefix: "rtb:", skip: 1}}},
 		{"create, the client token", nil, gatewayCreate, []vpceFaultRule{{method: "Put", prefix: "vpce_token:"}}},
+		{"create, the countdown restart", nil, gatewayCreate, []vpceFaultRule{{method: "Delete", prefix: "observed:"}}},
+		{"create, the address books after the countdown restart", countdownStarted, interfaceCreate, []vpceFaultRule{{method: "Put", prefix: "ipalloc:"}}},
 		{"modify, the endpoint after its interfaces", nil, func(w vpceWritesWorld) map[string]string {
 			return map[string]string{
 				"Action": "ModifyVpcEndpoint", "VpcEndpointId": w.ifc.ID, "RemoveSubnetId.1": w.subnetA,
@@ -208,24 +229,19 @@ func TestEC2VpcEndpoints_AFailedWriteRestoresTheStore(t *testing.T) {
 				"AddSecurityGroupId.1": w.group,
 			}
 		}, []vpceFaultRule{{method: "Put", prefix: "vpce:"}}},
-		{"modify, the address books", nil, func(w vpceWritesWorld) map[string]string {
-			return map[string]string{
-				"Action": "ModifyVpcEndpoint", "VpcEndpointId": w.ifc.ID, "RemoveSubnetId.1": w.subnetA,
-				"AddSubnetId.1": w.subnetB,
-			}
-		}, []vpceFaultRule{{method: "Put", prefix: "ipalloc:", skip: 1}}},
+		{"modify, the address books", nil, interfaceMove, []vpceFaultRule{{method: "Put", prefix: "ipalloc:", skip: 1}}},
+		{"modify, the countdown restart", countdownStarted, interfaceMove, []vpceFaultRule{{method: "Delete", prefix: "observed:"}}},
+		{"modify, the address books after the countdown restart", countdownStarted, interfaceMove, []vpceFaultRule{{method: "Put", prefix: "ipalloc:"}}},
 		{"modify, the endpoint after its routes", nil, func(w vpceWritesWorld) map[string]string {
 			return map[string]string{
 				"Action": "ModifyVpcEndpoint", "VpcEndpointId": w.gw.ID, "RemoveRouteTableId.1": w.mainRTB,
 				"AddRouteTableId.1": w.rtb2,
 			}
 		}, []vpceFaultRule{{method: "Put", prefix: "vpce:"}}},
-		{"delete, the second endpoint", nil, func(w vpceWritesWorld) map[string]string {
-			return map[string]string{"Action": "DeleteVpcEndpoints", "VpcEndpointId.1": w.gw.ID, "VpcEndpointId.2": w.ifc.ID}
-		}, []vpceFaultRule{{method: "Put", prefix: "vpce:", skip: 1}}},
-		{"delete, the address books", nil, func(w vpceWritesWorld) map[string]string {
-			return map[string]string{"Action": "DeleteVpcEndpoints", "VpcEndpointId.1": w.gw.ID, "VpcEndpointId.2": w.ifc.ID}
-		}, []vpceFaultRule{{method: "Put", prefix: "ipalloc:"}}},
+		{"delete, the second endpoint", nil, deleteBoth, []vpceFaultRule{{method: "Put", prefix: "vpce:", skip: 1}}},
+		{"delete, the address books", nil, deleteBoth, []vpceFaultRule{{method: "Put", prefix: "ipalloc:"}}},
+		{"delete, the second countdown restart", countdownStarted, deleteBoth, []vpceFaultRule{{method: "Delete", prefix: "observed:", skip: 1}}},
+		{"delete, the address books after the countdown restarts", countdownStarted, deleteBoth, []vpceFaultRule{{method: "Put", prefix: "ipalloc:"}}},
 		{"delete route table, the endpoint", associateRTB2, func(w vpceWritesWorld) map[string]string {
 			return map[string]string{"Action": "DeleteRouteTable", "RouteTableId": w.rtb2}
 		}, []vpceFaultRule{{method: "Put", prefix: "vpce:"}}},
@@ -238,7 +254,7 @@ func TestEC2VpcEndpoints_AFailedWriteRestoresTheStore(t *testing.T) {
 			t.Parallel()
 			w := newVpceWritesWorld(t)
 			if tc.prep != nil {
-				tc.prep(w)
+				tc.prep(t, w)
 			}
 			params := tc.call(w)
 			before := vpceStore(t, w.state.StateManager)
@@ -262,7 +278,7 @@ func TestEC2VpcEndpoints_AFailedWriteRestoresTheStore(t *testing.T) {
 	t.Run("a prior read that fails", func(t *testing.T) {
 		t.Parallel()
 		w := newVpceWritesWorld(t)
-		associateRTB2(w)
+		associateRTB2(t, w)
 		before := vpceStore(t, w.state.StateManager)
 		w.state.arm(vpceFaultRule{method: "Get", prefix: "rtb:", skip: 1})
 		resp := ec2Request(t, w.ts, map[string]string{"Action": "DeleteRouteTable", "RouteTableId": w.rtb2})
@@ -328,4 +344,85 @@ func TestEC2VpcEndpoints_DeletingARouteTableDropsItFromItsEndpoints(t *testing.T
 		dynamo.ID: {w.mainRTB},
 		w.ifc.ID:  nil,
 	}, tables)
+}
+
+// TestEC2VpcEndpoints_AFailedTokenScopeRestoresTheOthers pins that a client token recorded through
+// the endpoint request's write journal leaves no key under its first scope when the write under
+// its second fails. A CreateVpcEndpoint token is Regional, under one scope, so the journaled
+// record is driven directly with two.
+func TestEC2VpcEndpoints_AFailedTokenScopeRestoresTheOthers(t *testing.T) {
+	t.Parallel()
+	state := &vpceWriteFaults{StateManager: emulator.NewMemoryStateManager()}
+	scopes := []string{"scope-a", "scope-b"}
+	state.arm(vpceFaultRule{method: "Put", prefix: "vpce_token:123456789012/us-east-1/scope-b/"})
+	err := emulator.RecordScopedClientTokenForTest(state, scopes, "vpce-0123456789abcdef0")
+	require.ErrorIs(t, err, errENIFault)
+	assert.Empty(t, vpceStore(t, state.StateManager), "the first scope's key is put back")
+
+	require.NoError(t, emulator.RecordScopedClientTokenForTest(state, scopes, "vpce-0123456789abcdef0"))
+	assert.Len(t, vpceStore(t, state.StateManager), 2, "one key per scope")
+}
+
+// TestEC2VpcEndpoints_ARegroupHoldsTheInterfaceLock pins that a ModifyVpcEndpoint changing only an
+// endpoint's groups rewrites its interfaces under addrMu, so a CreateTags naming one of them, which
+// takes addrMu and not sgMu, waits for the rewrite rather than being overwritten by it.
+func TestEC2VpcEndpoints_ARegroupHoldsTheInterfaceLock(t *testing.T) {
+	t.Parallel()
+	state := &pcxFaultState{StateManager: emulator.NewMemoryStateManager()}
+	f := newVpceFixtureOn(t, newEC2TestServerWithState(t, state))
+	ep, _ := vpceCreate(t, f, map[string]string{
+		"VpcEndpointType": "Interface", "ServiceName": "com.amazonaws.us-east-1.kms", "SubnetId.1": f.subnetA,
+	})
+	require.Len(t, ep.Interfaces, 1)
+	eni := ep.Interfaces[0]
+	group := ec2CreateSG(t, f.ts, "regroup", "regroup", f.vpc)
+
+	regroup := &pcxHook{method: "Put", prefix: "eni:", reached: make(chan struct{}), release: make(chan struct{})}
+	state.hook(regroup)
+	modified := make(chan int, 1)
+	go func() {
+		status, _ := pcxRegionCallNoT(f.ts, "us-east-1", map[string]string{
+			"Action": "ModifyVpcEndpoint", "VpcEndpointId": ep.ID, "AddSecurityGroupId.1": group,
+		})
+		modified <- status
+	}()
+	<-regroup.reached
+	// CreateTags reads the interface's record only once it holds addrMu, so the read arriving
+	// while the modify is held means the modify does not hold it. Give the read every chance to
+	// arrive, then let the modify go.
+	tagRead := &pcxHook{method: "Get", prefix: "eni:", reached: make(chan struct{})}
+	state.hook(tagRead)
+	tagged := make(chan int, 1)
+	go func() {
+		status, _ := pcxRegionCallNoT(f.ts, "us-east-1", map[string]string{
+			"Action": "CreateTags", "ResourceId.1": eni, "Tag.1.Key": "team", "Tag.1.Value": "net",
+		})
+		tagged <- status
+	}()
+	readWhileHeld := false
+	for range 200_000 {
+		select {
+		case <-tagRead.reached:
+			readWhileHeld = true
+		default:
+			runtime.Gosched()
+		}
+		if readWhileHeld {
+			break
+		}
+	}
+	close(regroup.release)
+	assert.False(t, readWhileHeld, "CreateTags read the interface while the regroup was rewriting it")
+	require.Equal(t, http.StatusOK, <-modified)
+	require.Equal(t, http.StatusOK, <-tagged)
+
+	var doc struct {
+		Groups []string `xml:"networkInterfaceSet>item>groupSet>item>groupId"`
+		Tags   []string `xml:"networkInterfaceSet>item>tagSet>item>key"`
+	}
+	require.NoError(t, xml.Unmarshal(f.call(map[string]string{
+		"Action": "DescribeNetworkInterfaces", "NetworkInterfaceId.1": eni,
+	}), &doc))
+	assert.Contains(t, doc.Groups, group, "the regroup is kept")
+	assert.Equal(t, []string{"team"}, doc.Tags, "and so is the tag written while it was held")
 }

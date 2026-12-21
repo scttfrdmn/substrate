@@ -1482,8 +1482,9 @@ its VPC against `DeleteVpc`; see [A VPC's dependents](#a-vpc-s-dependents).
 
 **All or nothing.** A create, modify or delete decides every refusal and every interface's address
 before it writes anything, so an address refused in one subnet leaves no interface in another. A
-store write that fails part way puts back what the request had already written, and the request
-answers a server error.
+store write that fails part way puts back what the request had already written — routes,
+interfaces, the endpoint, its `ClientToken` record and its seeded countdown — and the request
+answers a server error, so a retry with the same token creates the endpoint afresh.
 
 **`ClientToken`.** A retry of `CreateVpcEndpoint` with the same token and parameters answers the
 endpoint first created and creates nothing; one with different parameters is

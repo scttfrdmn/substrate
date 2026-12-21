@@ -873,15 +873,10 @@ func (p *EC2Plugin) createVpcEndpoint(reqCtx *RequestContext, req *AWSRequest) (
 		}
 	}
 	w.ep = ep
+	w.token = token
 	j := p.newWriteJournal(ctx)
 	if err := p.writeVpcEndpoint(j, reqCtx, w); err != nil {
 		return nil, j.fail(err)
-	}
-	if err := p.recordClientToken(reqCtx, token, ep.VpcEndpointID, nil); err != nil {
-		return nil, j.fail(err)
-	}
-	if err := ec2VpcEndpointProgressions.reset(ctx, p.state, ep.VpcEndpointID); err != nil {
-		return nil, fmt.Errorf("ec2 createVpcEndpoint reset progression: %w", err)
 	}
 	return p.createVpcEndpointResponse(reqCtx, ep, token.value)
 }
@@ -905,10 +900,15 @@ type ec2VpcEndpointWrites struct {
 	regroup       []EC2VpcEndpointInterface
 	addENIs       []ec2PlannedEndpointInterface
 
+	// token is a create's ClientToken, the zero value for a request recording none.
+	token ec2ClientToken
+
 	txn *ec2AddrTxn
 }
 
-// writeVpcEndpoint makes the writes w describes through j, the address books last.
+// writeVpcEndpoint makes the writes w describes through j: the endpoint's routes, interfaces and
+// record, its client token, and the restart of its seeded countdown, which every create, modify
+// and delete makes; the address books last.
 func (p *EC2Plugin) writeVpcEndpoint(j *ec2WriteJournal, reqCtx *RequestContext, w ec2VpcEndpointWrites) error {
 	for _, id := range w.removeRoutes {
 		if err := p.removeEndpointRoute(j.ctx, j, reqCtx, id, w.ep.VpcEndpointID); err != nil {
@@ -933,6 +933,12 @@ func (p *EC2Plugin) writeVpcEndpoint(j *ec2WriteJournal, reqCtx *RequestContext,
 	}
 	if err := p.putVpcEndpoint(j, reqCtx, w.ep); err != nil {
 		return err
+	}
+	if err := j.recordClientToken(reqCtx, w.token, w.ep.VpcEndpointID, nil); err != nil {
+		return err
+	}
+	if err := j.delIn(ec2VpcEndpointProgressions.counterKey(w.ep.VpcEndpointID)); err != nil {
+		return fmt.Errorf("ec2 VPC endpoint reset progression: %w", err)
 	}
 	if w.txn != nil {
 		return j.commitAddresses(w.txn)
@@ -1103,7 +1109,12 @@ func (p *EC2Plugin) modifyVpcEndpoint(reqCtx *RequestContext, req *AWSRequest) (
 	groupsChanged := !slices.Equal(groups, ep.SecurityGroupIDs)
 	ep.SecurityGroupIDs = groups
 	w := ec2VpcEndpointWrites{removeRoutes: ch.removeTables, addRoutes: tables, prefixListID: pl.ID}
-	if len(removed) > 0 || len(subnets) > 0 {
+	if groupsChanged {
+		w.regroup = kept
+	}
+	// Every write of an interface record holds addrMu, and a regroup rewrites the kept
+	// interfaces' records, so it takes the address transaction even when no address changes.
+	if len(removed) > 0 || len(subnets) > 0 || len(w.regroup) > 0 {
 		w.txn = p.beginAddrTxn(reqCtx)
 		defer w.txn.close()
 		for _, ifc := range removed {
@@ -1120,9 +1131,6 @@ func (p *EC2Plugin) modifyVpcEndpoint(reqCtx *RequestContext, req *AWSRequest) (
 			}
 			w.addENIs = append(w.addENIs, planned)
 		}
-	}
-	if groupsChanged {
-		w.regroup = kept
 	}
 	ep.Interfaces = kept
 	for _, planned := range w.addENIs {
@@ -1151,9 +1159,6 @@ func (p *EC2Plugin) modifyVpcEndpoint(reqCtx *RequestContext, req *AWSRequest) (
 	j := p.newWriteJournal(ctx)
 	if err := p.writeVpcEndpoint(j, reqCtx, w); err != nil {
 		return nil, j.fail(err)
-	}
-	if err := ec2VpcEndpointProgressions.reset(ctx, p.state, ep.VpcEndpointID); err != nil {
-		return nil, fmt.Errorf("ec2 modifyVpcEndpoint reset progression: %w", err)
 	}
 	return ec2ReturnTrue("ModifyVpcEndpoint")
 }
@@ -1216,11 +1221,6 @@ func (p *EC2Plugin) deleteVpcEndpoints(reqCtx *RequestContext, req *AWSRequest) 
 	}
 	if err := j.commitAddresses(txn); err != nil {
 		return nil, j.fail(err)
-	}
-	for _, w := range writes {
-		if err := ec2VpcEndpointProgressions.reset(ctx, p.state, w.ep.VpcEndpointID); err != nil {
-			return nil, fmt.Errorf("ec2 deleteVpcEndpoints reset progression: %w", err)
-		}
 	}
 	return ec2XMLResponse(http.StatusOK, resp)
 }
