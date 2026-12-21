@@ -114,6 +114,12 @@ var cfnResourceUpdaters = map[string]cfnUpdateFunc{
 	// Application Auto Scaling (#1661): both operations update in place.
 	"AWS::ApplicationAutoScaling::ScalableTarget": (*StackDeployer).updateApplicationAutoScalingScalableTarget,
 	"AWS::ApplicationAutoScaling::ScalingPolicy":  (*StackDeployer).updateApplicationAutoScalingScalingPolicy,
+	// A VPC's network controls (#1735): an entry's rule, and the three taggable types' Tags. The two
+	// association types have no updatable property.
+	"AWS::EC2::NetworkAclEntry": (*StackDeployer).updateEC2NetworkACLEntry,
+	"AWS::EC2::NetworkAcl":      cfnEC2TagUpdater((*StackDeployer).deployEC2NetworkACL),
+	"AWS::EC2::DHCPOptions":     cfnEC2TagUpdater((*StackDeployer).deployEC2DHCPOptions),
+	"AWS::EC2::FlowLog":         cfnEC2TagUpdater((*StackDeployer).deployEC2FlowLog),
 }
 
 // cfnUpdateUnmodelled maps a type to why a change to one of its updatable properties cannot be
@@ -538,6 +544,46 @@ func (d *StackDeployer) deleteSuperseded(
 	d.logger.Warn("cfn: an update could not delete the resources it no longer holds",
 		"stack", base.StackName, "undeleted", len(failedReplaced)+len(failedRemoved))
 	return deletions, strings.Join(reasons, "; ")
+}
+
+// cfnConvergingCreateTypes are the types whose create converges on an identical resource that
+// already exists, answering its physical ID: AssociateDhcpOptions with the set a VPC already uses,
+// and CreateNetworkAclEntry with a rule identical to one the ACL holds (#1735). Only for these can
+// two logical IDs hold one resource, which [cfnNotHeldElsewhere] guards. Each one's physical ID
+// names its parent too, so it identifies the resource alone; most types' do not — a record set's
+// name, a stage's or a Glue table's is unique only inside its zone, API or database — and two
+// resources of such a type sharing a physical ID are two resources.
+var cfnConvergingCreateTypes = map[string]bool{ //nolint:gochecknoglobals // immutable lookup table
+	"AWS::EC2::NetworkAclEntry":           true,
+	"AWS::EC2::VPCDHCPOptionsAssociation": true,
+}
+
+// cfnNotHeldElsewhere returns the resources of superseded that no resource of live holds under
+// another logical ID. A [cfnConvergingCreateTypes] type's create gives a renamed logical ID the
+// old one's physical ID, and deleting the old logical ID's resource would then delete the one the
+// stack still holds.
+func cfnNotHeldElsewhere(superseded, live []DeployedResource) []DeployedResource {
+	out := superseded[:0:0]
+	for _, r := range superseded {
+		if !cfnHeldElsewhere(r, live) {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+// cfnHeldElsewhere reports whether r is of a [cfnConvergingCreateTypes] type and a resource of live
+// under another logical ID holds its physical ID.
+func cfnHeldElsewhere(r DeployedResource, live []DeployedResource) bool {
+	if r.PhysicalID == "" || !cfnConvergingCreateTypes[r.Type] {
+		return false
+	}
+	for _, l := range live {
+		if l.LogicalID != r.LogicalID && l.Error == "" && l.Type == r.Type && l.PhysicalID == r.PhysicalID {
+			return true
+		}
+	}
+	return false
 }
 
 // cfnRemovedResources returns the resources base holds that tmpl no longer deploys: a logical ID

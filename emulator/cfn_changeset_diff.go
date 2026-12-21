@@ -141,6 +141,21 @@ var cfnRecreationProperties = map[string]map[string]string{
 	"AWS::EC2::SecurityGroup": {"GroupDescription": "Always", "GroupName": "Always", "VpcId": "Always"},
 	"AWS::ECS::Service": {"Cluster": "Always", "Role": "Always", "SchedulingStrategy": "Always",
 		"ServiceName": "Always"},
+	// A VPC's network controls (#1735), each from its own page. Every property of the two
+	// association types is Replacement, and so is every property but Tags of the option set and
+	// the flow log; an entry's other properties are No interruption (ReplaceNetworkAclEntry).
+	"AWS::EC2::NetworkAcl":                  {"VpcId": "Always"},
+	"AWS::EC2::NetworkAclEntry":             {"Egress": "Always", "NetworkAclId": "Always", "RuleNumber": "Always"},
+	"AWS::EC2::SubnetNetworkAclAssociation": {"NetworkAclId": "Always", "SubnetId": "Always"},
+	"AWS::EC2::DHCPOptions": {"DomainName": "Always", "DomainNameServers": "Always",
+		"Ipv6AddressPreferredLeaseTime": "Always", "NetbiosNameServers": "Always", "NetbiosNodeType": "Always",
+		"NtpServers": "Always"},
+	"AWS::EC2::VPCDHCPOptionsAssociation": {"DhcpOptionsId": "Always", "VpcId": "Always"},
+	"AWS::EC2::FlowLog": {"DeliverCrossAccountRole": "Always", "DeliverLogsPermissionArn": "Always",
+		"DestinationOptions": "Always", "LogDestination": "Always", "LogDestinationType": "Always",
+		"LogFormat": "Always", "LogGroupName": "Always", "MaxAggregationInterval": "Always",
+		"ResourceId": "Always", "ResourceType": "Always", "TagFieldSpecifications": "Always",
+		"TrafficType": "Always"},
 }
 
 // cfnRequiresRecreation reports a Target's RequiresRecreation.

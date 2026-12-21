@@ -1320,6 +1320,13 @@ var typePriority = map[string]int{
 	"AWS::Config::ConfigRule":            4,
 	"AWS::Transfer::Server":              2,
 	"AWS::Athena::WorkGroup":             2,
+	// A VPC's network controls (#1735), each after the VPC, subnet, log group and role it names.
+	"AWS::EC2::DHCPOptions":                 2,
+	"AWS::EC2::NetworkAcl":                  3,
+	"AWS::EC2::VPCDHCPOptionsAssociation":   3,
+	"AWS::EC2::NetworkAclEntry":             4,
+	"AWS::EC2::SubnetNetworkAclAssociation": 4,
+	"AWS::EC2::FlowLog":                     4,
 }
 
 // cfnIdentity is the AWS account and region a StackDeployer deploys into.
@@ -1805,6 +1812,7 @@ func (d *StackDeployer) deploy(
 	if !rollback {
 		removed = cfnRemovedResources(baseline, tmpl, cctx)
 	}
+	replaced, removed = cfnNotHeldElsewhere(replaced, resources), cfnNotHeldElsewhere(removed, resources)
 	if deletions, reason := d.deleteSuperseded(ctx, base, replaced, removed, streamID); len(deletions) > 0 {
 		result.ResourceDeletions = deletions
 		result.StatusReason = reason

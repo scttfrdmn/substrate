@@ -4,6 +4,7 @@ package emulator
 // readers and DeployedResource metadata.
 
 import (
+	"sort"
 	"strconv"
 	"strings"
 )
@@ -40,6 +41,30 @@ func cfnTagMap(v interface{}, cctx *cfnContext) map[string]string {
 		out[key] = resolveValue(m["Value"], cctx)
 	}
 	return out
+}
+
+// cfnTagDiff returns the tags to add and the keys to remove to take a resource from the previous
+// declaration's Tags to this one's, the removals in key order.
+func cfnTagDiff(props map[string]interface{}, cctx *cfnContext) (map[string]string, []string) {
+	now := cfnTagMap(cfnResolveStructured(props["Tags"], cctx), cctx)
+	var before map[string]string
+	if cctx.priorProps != nil {
+		before = cfnTagMap(cfnResolveStructured(cctx.priorProps["Tags"], cctx), cctx)
+	}
+	add := map[string]string{}
+	for k, v := range now {
+		if old, ok := before[k]; !ok || old != v {
+			add[k] = v
+		}
+	}
+	var remove []string
+	for k := range before {
+		if _, ok := now[k]; !ok {
+			remove = append(remove, k)
+		}
+	}
+	sort.Strings(remove)
+	return add, remove
 }
 
 // resolveStringList resolves a CFN list-valued property to a string slice for a

@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- CloudFormation: `AWS::EC2::NetworkAcl`, `NetworkAclEntry`, `SubnetNetworkAclAssociation`, `DHCPOptions`, `VPCDHCPOptionsAssociation` and `FlowLog` deploy, update in place where their pages allow, and delete (#1735).
+
 ### Fixed
 
 - EC2: route tables evaluate every filter and render `ownerId`, `tagSet`, `origin` and `associationState`; IGWs record tags; `terraform-aws-modules/vpc` converges (#1736).

@@ -29,6 +29,14 @@ var cfnSequencedDeleters = map[string]func(context.Context, *StackDeployer, Depl
 	"AWS::ServiceDiscovery::PrivateDnsNamespace": cfnDeleteServiceDiscoveryNamespace,
 	"AWS::ServiceDiscovery::PublicDnsNamespace":  cfnDeleteServiceDiscoveryNamespace,
 	"AWS::ServiceDiscovery::Instance":            cfnDeleteServiceDiscoveryInstance,
+	// A VPC's network controls (#1735; see cfn_resources_ec2_network.go). Each removes a stub record
+	// an earlier build wrote, and the association types undo only what the resource did.
+	"AWS::EC2::NetworkAcl":                  cfnEC2NetworkDeleter(queryDeleter("ec2", "DeleteNetworkAcl", "NetworkAclId")),
+	"AWS::EC2::NetworkAclEntry":             cfnEC2NetworkDeleter(cfnNetworkACLEntryDeleter),
+	"AWS::EC2::DHCPOptions":                 cfnEC2NetworkDeleter(queryDeleter("ec2", "DeleteDhcpOptions", "DhcpOptionsId")),
+	"AWS::EC2::FlowLog":                     cfnEC2NetworkDeleter(cfnFlowLogDeleter),
+	"AWS::EC2::SubnetNetworkAclAssociation": cfnEC2NetworkSequencedDeleter(cfnDeleteSubnetNetworkACLAssociation),
+	"AWS::EC2::VPCDHCPOptionsAssociation":   cfnEC2NetworkSequencedDeleter(cfnDeleteVPCDHCPOptionsAssociation),
 }
 
 // cfnDeleteCloudFrontDistribution deletes a distribution the way CloudFormation does and

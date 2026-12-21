@@ -35,6 +35,13 @@ var cfnEC2IDAttribute = map[string]string{
 	"AWS::EC2::InternetGateway": "InternetGatewayId",
 	"AWS::EC2::RouteTable":      "RouteTableId",
 	"AWS::EC2::NatGateway":      "NatGatewayId",
+	// The network controls (#1735). An entry's is substrate's acl|rule|egress form
+	// (deployEC2NetworkACLEntry); an association's is the aclassoc- ID.
+	"AWS::EC2::NetworkAcl":                  "Id",
+	"AWS::EC2::NetworkAclEntry":             "Id",
+	"AWS::EC2::SubnetNetworkAclAssociation": "AssociationId",
+	"AWS::EC2::DHCPOptions":                 "DhcpOptionsId",
+	"AWS::EC2::FlowLog":                     "Id",
 }
 
 // recordEC2Attributes records on dr the published attributes of an EC2 resource that only EC2's

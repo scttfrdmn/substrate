@@ -478,6 +478,12 @@ func TestCFNStrict_EmulatedTypesAreRecognized(t *testing.T) {
 	require.NotEmpty(t, types)
 	assert.Contains(t, types, "AWS::CDK::Metadata")
 	assert.NotContains(t, types, "AWS::ECR::LifecyclePolicy", "CloudFormation has no such type")
+	for _, typ := range []string{
+		"AWS::EC2::NetworkAcl", "AWS::EC2::NetworkAclEntry", "AWS::EC2::SubnetNetworkAclAssociation",
+		"AWS::EC2::DHCPOptions", "AWS::EC2::VPCDHCPOptionsAssociation", "AWS::EC2::FlowLog",
+	} {
+		assert.Contains(t, types, typ, "a VPC's network controls are emulated (#1735)")
+	}
 	for _, typ := range types {
 		if typ == "AWS::CDK::Metadata" {
 			assert.False(t, emulator.CFNSchemaHasTypeForTest(typ))
