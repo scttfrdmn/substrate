@@ -247,3 +247,43 @@ func TestCFN_EKSDeletersReadTheirIdentifiers(t *testing.T) {
 	e.refused(404, "ResourceNotFoundException", "GET", "/clusters/del/addons/vpc-cni", nil)
 	e.refused(404, "ResourceNotFoundException", "GET", eksEntryPath("del", "arn:aws:iam::123456789012:user/path/dev"), nil)
 }
+
+// TestCFN_EKSStackDeleteWaitsForSeededDeletes checks that a stack delete waits out a seeded
+// DELETING countdown on each child and on the cluster, and on a seeded disassociation update,
+// rather than refusing the cluster's delete while a node group is still DELETING.
+func TestCFN_EKSStackDeleteWaitsForSeededDeletes(t *testing.T) {
+	t.Parallel()
+	e := newEKSEnv(t)
+	// Each seed holds its resource CREATING through the deploy's wait, then DELETING through the
+	// sweep's.
+	e.control("POST", "/v1/eks/cluster-status", map[string]any{"name": "cfn", "pendingObservations": 2})
+	e.control("POST", "/v1/eks/nodegroup-status", map[string]any{"clusterName": "cfn", "nodegroupName": "workers", "pendingObservations": 3})
+	e.control("POST", "/v1/eks/fargate-profile-status", map[string]any{"clusterName": "cfn", "fargateProfileName": "pods", "pendingObservations": 2})
+	e.control("POST", "/v1/eks/addon-status", map[string]any{"clusterName": "cfn", "addonName": "vpc-cni", "pendingObservations": 2})
+	code, body := cfnStrictCall(t, e.ts, "CreateStack", map[string]string{"StackName": "eks",
+		"TemplateBody": cfnEKSTemplate(e, "3", "v1.23.2-eksbuild.12")})
+	require.Equal(t, 200, code, body)
+	status, reason := cfnStackStatusOf(t, e.ts, "eks")
+	require.Equal(t, "CREATE_COMPLETE", status, reason)
+	e.control("POST", "/v1/eks/update-status", map[string]any{"updateId": "*", "pendingObservations": 2})
+
+	code, body = cfnStrictCall(t, e.ts, "DeleteStack", map[string]string{"StackName": "eks"})
+	require.Equal(t, 200, code, body)
+	_, events := cfnStrictCall(t, e.ts, "DescribeStackEvents", map[string]string{"StackName": "eks"})
+	assert.NotContains(t, events, "DELETE_FAILED", "every resource's delete completes")
+	assert.Empty(t, e.ok("GET", "/clusters", nil)["clusters"], "the cluster is gone once its children are")
+
+	e.cluster("again", nil)
+	template := `{"Resources":{"Oidc":{"Type":"AWS::EKS::IdentityProviderConfig","Properties":{"ClusterName":"again",
+		"Type":"oidc","IdentityProviderConfigName":"corp","Oidc":{"ClientId":"k","IssuerUrl":"https://idp.example.com"}}}}}`
+	e.control("DELETE", "/v1/eks/update-status", nil)
+	code, body = cfnStrictCall(t, e.ts, "CreateStack", map[string]string{"StackName": "idp", "TemplateBody": template})
+	require.Equal(t, 200, code, body)
+	status, reason = cfnStackStatusOf(t, e.ts, "idp")
+	require.Equal(t, "CREATE_COMPLETE", status, reason)
+	e.control("POST", "/v1/eks/update-status", map[string]any{"updateId": "*", "pendingObservations": 0, "finalStatus": "Failed"})
+	code, body = cfnStrictCall(t, e.ts, "DeleteStack", map[string]string{"StackName": "idp"})
+	require.Equal(t, 200, code, body)
+	_, events = cfnStrictCall(t, e.ts, "DescribeStackEvents", map[string]string{"StackName": "idp"})
+	assert.Contains(t, events, "ended in status Failed", "a failed disassociation fails the resource's delete")
+}

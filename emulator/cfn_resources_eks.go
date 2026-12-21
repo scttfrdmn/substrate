@@ -502,6 +502,63 @@ func cfnEKSIdentityProviderConfigDeleter(_ *StackDeployer, dr DeployedResource, 
 	return eksCFNRequest(http.MethodPost, "/clusters/"+parts[0]+"/identity-provider-configs/disassociate", body, nil)
 }
 
+// cfnDeleteEKSAndWait dispatches the delete build makes, then waits, as a stack delete waits, until
+// the resource is gone. A seeded delete holds a cluster, node group, Fargate profile or add-on
+// DELETING for its countdown, and DeleteCluster is refused while a node group or Fargate profile is
+// still DELETING, so a sweep that did not wait would wedge on the cluster. The wait reads the
+// delete's own path with GET, at most [eksCFNSettleLimit] times, until it answers not found. An
+// identity provider config's disassociation is an update instead, so its wait reads DescribeUpdate
+// until the update leaves InProgress; a Failed or Cancelled one fails the resource.
+func cfnDeleteEKSAndWait(build cfnDeleteRequestFunc) func(context.Context, *StackDeployer, DeployedResource,
+	map[string]interface{}, *cfnContext, string) *CFNResourceDeletion {
+	return func(ctx context.Context, d *StackDeployer, dr DeployedResource, props map[string]interface{},
+		cctx *cfnContext, streamID string) *CFNResourceDeletion {
+		req := build(d, dr, props, cctx)
+		if req == nil {
+			return &CFNResourceDeletion{LogicalID: dr.LogicalID, Type: dr.Type, Status: cfnDeleteSkipped,
+				Reason: "the delete request for " + dr.Type + " could not be built"}
+		}
+		resp, _, err := d.dispatch(ctx, req, streamID)
+		if err == nil {
+			err = d.eksCFNAwaitDeleted(ctx, req, resp, streamID)
+		}
+		if err != nil && !cfnDeleteIsAbsent(err) {
+			return &CFNResourceDeletion{LogicalID: dr.LogicalID, Type: dr.Type, Status: cfnDeleteFailed, Reason: err.Error()}
+		}
+		return nil
+	}
+}
+
+// eksCFNAwaitDeleted waits for the delete req answered resp to complete; see [cfnDeleteEKSAndWait].
+func (d *StackDeployer) eksCFNAwaitDeleted(ctx context.Context, req *AWSRequest, resp *AWSResponse, streamID string) error {
+	if cluster, ok := strings.CutSuffix(strings.TrimPrefix(req.Path, "/clusters/"), "/identity-provider-configs/disassociate"); ok {
+		update := eksCFNObject(resp.Body, "update")
+		id := eksCFNString(update, "id")
+		if id == "" {
+			return fmt.Errorf("DisassociateIdentityProviderConfig answered no update to wait on")
+		}
+		status := eksCFNString(update, "status")
+		for i := 0; i < eksCFNSettleLimit && status == "InProgress"; i++ {
+			out, _, err := d.dispatch(ctx, eksCFNRequest(http.MethodGet, "/clusters/"+cluster+"/updates/"+id, nil, nil), streamID)
+			if err != nil {
+				return err
+			}
+			status = eksCFNString(eksCFNObject(out.Body, "update"), "status")
+		}
+		if status != "Successful" {
+			return fmt.Errorf("the disassociation update %s ended in status %s", id, status)
+		}
+		return nil
+	}
+	describe := eksCFNRequest(http.MethodGet, req.Path, nil, nil)
+	for i := 0; i < eksCFNSettleLimit; i++ {
+		if _, _, err := d.dispatch(ctx, describe, streamID); err != nil {
+			return err
+		}
+	}
+	return fmt.Errorf("the resource was still being deleted after %d observations", eksCFNSettleLimit)
+}
+
 // eksCFNUpdateUnmodelled is why a change to an EKS resource's updatable property fails the
 // resource rather than being applied in place.
 const eksCFNUpdateUnmodelled = "EKS updates this property in place through its Update* operations, " +

@@ -175,7 +175,11 @@ A cluster, node group, Fargate profile or identity provider config declared with
 generated one. An access entry's `AccessPolicies` are associated one by one after the entry is
 created. A create that a seed leaves `CREATING` is polled until it settles, as CloudFormation waits
 for a resource to stabilize. A status the type's `Active` waiter fails on (a cluster's `FAILED`, an
-add-on's `DEGRADED`) fails the resource and rolls the stack back.
+add-on's `DEGRADED`) fails the resource and rolls the stack back. A stack delete waits the same
+way: each cluster, node group, Fargate profile and add-on is read until it is gone, so a seeded
+`DELETING` countdown on a node group does not leave the cluster's delete refused. An identity
+provider config's disassociation is an update, which is read until it leaves `InProgress`; a
+`Failed` one fails the resource's delete.
 
 A property whose update requires replacement replaces the resource. A change to any other property
 fails the resource and rolls the update back, because the stack update path does not yet dispatch
