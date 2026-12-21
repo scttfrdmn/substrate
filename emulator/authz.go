@@ -853,7 +853,7 @@ func (a *AuthController) loadAuthzStringList(goCtx context.Context, key string) 
 // a bundled and a customer-managed policy behave alike.
 //
 // An ARN that resolves to neither is reported as not found rather than as an
-// error: substrate bundles 52 of the ~1,200 AWS managed policies, so an attachment
+// error: substrate bundles 55 of the ~1,200 AWS managed policies, so an attachment
 // naming an unbundled one is expected and must not fail the whole load.
 func (a *AuthController) resolveManagedPolicyDoc(goCtx context.Context, arn string) (PolicyDocument, bool) {
 	if mp, ok := GetManagedPolicy(arn); ok {
@@ -997,8 +997,9 @@ type authzResource struct {
 
 	// ReadErr is a failure to read the resource's tags. A request naming such a resource is
 	// refused with the error rather than decided against tags substrate could not read, so a
-	// tag-conditioned Deny cannot fail open. An EC2 security group rule (#1490) and an S3 Control
-	// resource ([s3controlAuthzResource]), whose record also holds its network origin, set it.
+	// tag-conditioned Deny cannot fail open. An EC2 security group rule (#1490), an S3 Control
+	// resource ([s3controlAuthzResource]), whose record also holds its network origin, and an
+	// EKS resource ([eksAuthzResource]) set it.
 	ReadErr error
 }
 
@@ -1074,6 +1075,10 @@ func (a *AuthController) buildResourceARNs(reqCtx *RequestContext, req *AWSReque
 	}
 	if req.Service == s3controlNamespace {
 		return []authzResource{s3controlAuthzResource(a.state, req, reqCtx.Region, reqCtx.AccountID)}
+	}
+	if req.Service == eksNamespace {
+		// One resource, read from the stored record with its tags ([eksAuthzResource]).
+		return []authzResource{eksAuthzResource(a.state, reqCtx, req)}
 	}
 	return []authzResource{{
 		ARN:  a.buildResourceARN(reqCtx, req),

@@ -35,7 +35,7 @@ import (
 //     members are spelled `"group/<name>"`, `"policy/<arn>"`, `"role/<name>"` and
 //     `"user/<name>"` so a `Marker` names exactly one item whichever list it came from — the
 //     interleaving precedent is `ListPolicies`, which pages the catalog and state arms through
-//     one ARN-ordered space. With 52 bundled managed policies against a default of 100,
+//     one ARN-ordered space. With 55 bundled managed policies against a default of 100,
 //     truncation is on the *default* path here rather than an edge case, so an unambiguous
 //     marker is load-bearing rather than tidy.
 //
@@ -422,7 +422,7 @@ func (p *IAMPlugin) iamAppendRoleDetails(goCtx context.Context, accountID string
 //
 // The two counts are hoisted to one scan each for the whole request, for the reason
 // `ListPolicies` hoists them: counting per policy would re-walk every attachment list and every
-// user and role once per member, making the operation O(policies × entities) — and with 52
+// user and role once per member, making the operation O(policies × entities) — and with 55
 // bundled policies that is not a hypothetical cost.
 func (p *IAMPlugin) iamAppendPolicyDetails(goCtx context.Context, accountID, scope string, details *iamAuthorizationDetails) error {
 	candidates, err := p.iamPolicyCandidates(goCtx, accountID, scope)

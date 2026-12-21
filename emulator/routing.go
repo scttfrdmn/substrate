@@ -290,6 +290,14 @@ var pluginRouting = map[string]PluginRouting{
 		SigningNames: []string{"elasticfilesystem"},
 		Source:       "botocore efs service-2.json",
 	},
+	"eks": {
+		Display:      "EKS",
+		Protocol:     "REST/JSON",
+		REST:         true,
+		Hosts:        []string{"eks.us-east-1.amazonaws.com"},
+		SigningNames: []string{"eks"},
+		Source:       "botocore eks service-2.json",
+	},
 	"elasticache": {
 		Display:      "ElastiCache",
 		Protocol:     "Query",

@@ -2441,7 +2441,7 @@ func (p *IAMPlugin) deleteRolePermissionsBoundary(ctx *RequestContext, req *AWSR
 //
 // The boundary ARN is checked for shape and not for existence, which is #499's recorded decision
 // (iam_policy_arn.go) applied here rather than re-argued: AWS says a boundary may be "an AWS
-// managed policy or a customer managed policy", substrate bundles 52 of roughly 1,200 managed
+// managed policy or a customer managed policy", substrate bundles 55 of roughly 1,200 managed
 // policies, and neither operation's page states what a nonexistent boundary policy produces — so
 // a NoSuchEntity refusal would be substrate's inference presented as AWS's behavior, and it
 // would break the ~1,148 unbundled ARNs that are the common case. #846's first acceptance

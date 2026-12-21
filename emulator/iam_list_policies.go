@@ -13,13 +13,13 @@ import (
 // ListPolicies and its filters (#497).
 //
 // The operation parsed Scope and PathPrefix and applied neither, and it enumerated only
-// policies created through CreatePolicy — so the 52 bundled AWS managed policies were
+// policies created through CreatePolicy — so the 55 bundled AWS managed policies were
 // invisible to every listing. `--scope AWS` returned whatever the caller happened to have
 // created and `--path-prefix /service-role/` returned the same thing. That broke the
 // pairing a reader expects: an ARN GetPolicy resolves did not appear in any listing, so a
 // consumer discovering a policy rather than hardcoding its ARN had no testable path.
 //
-// Substrate can only ever return the 52 policies it bundles where real IAM returns roughly
+// Substrate can only ever return the 55 policies it bundles where real IAM returns roughly
 // 1,200. That is a documented scope limit (see docs/reference/iam.md); returning *zero* was the
 // bug.
 
@@ -67,7 +67,7 @@ func (p *IAMPlugin) listPolicies(ctx *RequestContext, req *AWSRequest) (*AWSResp
 	// policies used to set permissions boundaries"; it does not say which side an
 	// entirely-unused policy falls on, and every bundled policy is unused in a fresh
 	// substrate. Guessing "unattached means not a permissions policy" would silently drop all
-	// 52 from a filtered listing — the same failure #497 reports, reintroduced under a
+	// 55 from a filtered listing — the same failure #497 reports, reintroduced under a
 	// different parameter. Refusing a bad value is still worth doing: that is a caller error
 	// either way.
 	if params.PolicyUsageFilter != "" && !slices.Contains(iamPolicyUsageFilters, params.PolicyUsageFilter) {
@@ -100,7 +100,7 @@ func (p *IAMPlugin) listPolicies(ctx *RequestContext, req *AWSRequest) (*AWSResp
 
 	// The attachment counts are computed once for the whole listing rather than per policy,
 	// because they come from walking the same state: one pass over the attachment lists
-	// reaches every ARN. Counting per policy would re-read every list 52 times.
+	// reaches every ARN. Counting per policy would re-read every list 55 times.
 	attachments, err := p.iamPolicyAttachmentCounts(goCtx, ctx.AccountID)
 	if err != nil {
 		return nil, err

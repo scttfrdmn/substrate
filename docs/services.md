@@ -31,7 +31,7 @@ onUnmounted(() => window.removeEventListener('hashchange', redirect))
 ## Coverage matrix
 
 <!-- BEGIN GENERATED COVERAGE MATRIX -->
-Substrate ships **73 built-in service plugins** routing **1350 operations**. This
+Substrate ships **74 built-in service plugins** routing **1390 operations**. This
 section is generated from the plugin registry and the operation catalog
 (`make docs-reference`), so the counts and the plugin list cannot drift from the
 implementation: the catalog is itself generated from each plugin's dispatch switch
@@ -75,52 +75,53 @@ shape, as AWS's own per-verb `es:ESHttp*` actions reflect.
 | 25 | [ECR](/reference/ecr) | `ecr` | JSON | 26 |
 | 26 | [ECS](/reference/ecs) | `ecs` | JSON | 21 |
 | 27 | [EFS](/reference/efs) | `efs` | REST/JSON | 13 |
-| 28 | [ElastiCache](/reference/elasticache) | `elasticache` | Query | 17 |
-| 29 | [ELBv2](/reference/elasticloadbalancing) | `elasticloadbalancing` | Query | 24 |
-| 30 | [EMR Serverless](/reference/emrserverless) | `emrserverless` | REST/JSON | 7 |
-| 31 | [EventBridge](/reference/eventbridge) | `eventbridge` | JSON | 21 |
-| 32 | [API Gateway (execute-api)](/reference/execute-api) | `execute-api` | REST/JSON | 0 |
-| 33 | [Kinesis Data Firehose](/reference/firehose) | `firehose` | JSON | 6 |
-| 34 | [FIS](/reference/fis) | `fis` | REST/JSON | 17 |
-| 35 | [FSx](/reference/fsx) | `fsx` | JSON | 3 |
-| 36 | [Glue](/reference/glue) | `glue` | JSON | 33 |
-| 37 | [Health](/reference/health) | `health` | CBOR / JSON | 4 |
-| 38 | [IAM](/reference/iam) | `iam` | Query | 109 |
-| 39 | [Kinesis Data Streams](/reference/kinesis) | `kinesis` | JSON | 29 |
-| 40 | [KMS](/reference/kms) | `kms` | JSON | 25 |
-| 41 | [Lambda](/reference/lambda) | `lambda` | REST/JSON | 42 |
-| 42 | [CloudWatch Logs](/reference/logs) | `logs` | JSON | 16 |
-| 43 | [CloudWatch](/reference/monitoring) | `monitoring` | CBOR / JSON / Query | 18 |
-| 44 | [MSK](/reference/msk) | `msk` | REST/JSON | 9 |
-| 45 | [HealthOmics](/reference/omics) | `omics` | REST/JSON | 5 |
-| 46 | [OpenSearch](/reference/opensearch) | `opensearch` | REST/JSON | 0 |
-| 47 | [Organizations](/reference/organizations) | `organizations` | JSON | 39 |
-| 48 | [Price List Query API](/reference/pricing) | `pricing` | JSON | 3 |
-| 49 | [QuickSight](/reference/quicksight) | `quicksight` | REST/JSON | 4 |
-| 50 | [RAM](/reference/ram) | `ram` | REST/JSON | 8 |
-| 51 | [RDS](/reference/rds) | `rds` | Query | 23 |
-| 52 | [Redshift](/reference/redshift) | `redshift` | Query | 10 |
-| 53 | [Redshift Data API](/reference/redshift-data) | `redshift-data` | JSON | 3 |
-| 54 | [Route 53](/reference/route53) | `route53` | REST/XML | 19 |
-| 55 | [S3](/reference/s3) | `s3` | REST/XML | 68 |
-| 56 | [S3 Control](/reference/s3control) | `s3control` | REST/XML | 14 |
-| 57 | [SageMaker](/reference/sagemaker) | `sagemaker` | JSON | 10 |
-| 58 | [EventBridge Scheduler](/reference/scheduler) | `scheduler` | REST/JSON | 12 |
-| 59 | [Secrets Manager](/reference/secretsmanager) | `secretsmanager` | JSON | 16 |
-| 60 | [Cloud Map](/reference/servicediscovery) | `servicediscovery` | CBOR / JSON | 26 |
-| 61 | [Service Quotas](/reference/servicequotas) | `servicequotas` | JSON | 9 |
-| 62 | [SES](/reference/ses) | `ses` | Query | 21 |
-| 63 | [SES v2](/reference/sesv2) | `sesv2` | REST/JSON | 5 |
-| 64 | [SNS](/reference/sns) | `sns` | Query | 18 |
-| 65 | [SQS](/reference/sqs) | `sqs` | JSON | 17 |
-| 66 | [SSM](/reference/ssm) | `ssm` | JSON | 15 |
-| 67 | [SSO / Identity Store](/reference/sso) | `sso` | JSON | 12 |
-| 68 | [Step Functions](/reference/states) | `states` | JSON | 18 |
-| 69 | [STS](/reference/sts) | `sts` | Query | 5 |
-| 70 | [Resource Groups Tagging](/reference/tagging) | `tagging` | CBOR / JSON | 3 |
-| 71 | [Timestream](/reference/timestream) | `timestream` | JSON | 12 |
-| 72 | [Transfer Family](/reference/transfer) | `transfer` | JSON | 12 |
-| 73 | [WAFv2](/reference/wafv2) | `wafv2` | JSON | 13 |
+| 28 | [EKS](/reference/eks) | `eks` | REST/JSON | 40 |
+| 29 | [ElastiCache](/reference/elasticache) | `elasticache` | Query | 17 |
+| 30 | [ELBv2](/reference/elasticloadbalancing) | `elasticloadbalancing` | Query | 24 |
+| 31 | [EMR Serverless](/reference/emrserverless) | `emrserverless` | REST/JSON | 7 |
+| 32 | [EventBridge](/reference/eventbridge) | `eventbridge` | JSON | 21 |
+| 33 | [API Gateway (execute-api)](/reference/execute-api) | `execute-api` | REST/JSON | 0 |
+| 34 | [Kinesis Data Firehose](/reference/firehose) | `firehose` | JSON | 6 |
+| 35 | [FIS](/reference/fis) | `fis` | REST/JSON | 17 |
+| 36 | [FSx](/reference/fsx) | `fsx` | JSON | 3 |
+| 37 | [Glue](/reference/glue) | `glue` | JSON | 33 |
+| 38 | [Health](/reference/health) | `health` | CBOR / JSON | 4 |
+| 39 | [IAM](/reference/iam) | `iam` | Query | 109 |
+| 40 | [Kinesis Data Streams](/reference/kinesis) | `kinesis` | JSON | 29 |
+| 41 | [KMS](/reference/kms) | `kms` | JSON | 25 |
+| 42 | [Lambda](/reference/lambda) | `lambda` | REST/JSON | 42 |
+| 43 | [CloudWatch Logs](/reference/logs) | `logs` | JSON | 16 |
+| 44 | [CloudWatch](/reference/monitoring) | `monitoring` | CBOR / JSON / Query | 18 |
+| 45 | [MSK](/reference/msk) | `msk` | REST/JSON | 9 |
+| 46 | [HealthOmics](/reference/omics) | `omics` | REST/JSON | 5 |
+| 47 | [OpenSearch](/reference/opensearch) | `opensearch` | REST/JSON | 0 |
+| 48 | [Organizations](/reference/organizations) | `organizations` | JSON | 39 |
+| 49 | [Price List Query API](/reference/pricing) | `pricing` | JSON | 3 |
+| 50 | [QuickSight](/reference/quicksight) | `quicksight` | REST/JSON | 4 |
+| 51 | [RAM](/reference/ram) | `ram` | REST/JSON | 8 |
+| 52 | [RDS](/reference/rds) | `rds` | Query | 23 |
+| 53 | [Redshift](/reference/redshift) | `redshift` | Query | 10 |
+| 54 | [Redshift Data API](/reference/redshift-data) | `redshift-data` | JSON | 3 |
+| 55 | [Route 53](/reference/route53) | `route53` | REST/XML | 19 |
+| 56 | [S3](/reference/s3) | `s3` | REST/XML | 68 |
+| 57 | [S3 Control](/reference/s3control) | `s3control` | REST/XML | 14 |
+| 58 | [SageMaker](/reference/sagemaker) | `sagemaker` | JSON | 10 |
+| 59 | [EventBridge Scheduler](/reference/scheduler) | `scheduler` | REST/JSON | 12 |
+| 60 | [Secrets Manager](/reference/secretsmanager) | `secretsmanager` | JSON | 16 |
+| 61 | [Cloud Map](/reference/servicediscovery) | `servicediscovery` | CBOR / JSON | 26 |
+| 62 | [Service Quotas](/reference/servicequotas) | `servicequotas` | JSON | 9 |
+| 63 | [SES](/reference/ses) | `ses` | Query | 21 |
+| 64 | [SES v2](/reference/sesv2) | `sesv2` | REST/JSON | 5 |
+| 65 | [SNS](/reference/sns) | `sns` | Query | 18 |
+| 66 | [SQS](/reference/sqs) | `sqs` | JSON | 17 |
+| 67 | [SSM](/reference/ssm) | `ssm` | JSON | 15 |
+| 68 | [SSO / Identity Store](/reference/sso) | `sso` | JSON | 12 |
+| 69 | [Step Functions](/reference/states) | `states` | JSON | 18 |
+| 70 | [STS](/reference/sts) | `sts` | Query | 5 |
+| 71 | [Resource Groups Tagging](/reference/tagging) | `tagging` | CBOR / JSON | 3 |
+| 72 | [Timestream](/reference/timestream) | `timestream` | JSON | 12 |
+| 73 | [Transfer Family](/reference/transfer) | `transfer` | JSON | 12 |
+| 74 | [WAFv2](/reference/wafv2) | `wafv2` | JSON | 13 |
 <!-- END GENERATED COVERAGE MATRIX -->
 
 ---

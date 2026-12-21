@@ -1288,8 +1288,8 @@ real resources a later API call can find.
 
 ```go
 ts := emulator.StartTestServer(t)
-// AWS::EKS::Cluster has no deploy helper, so CreateStack answers ValidationError:
-// "Template declares resource types substrate does not emulate: [AWS::EKS::Cluster (Cluster)]. …"
+// AWS::AmazonMQ::Broker has no deploy helper, so CreateStack answers ValidationError:
+// "Template declares resource types substrate does not emulate: [AWS::AmazonMQ::Broker (Broker)]. …"
 ```
 
 What is refused in every mode, because CloudFormation refuses it: a type the

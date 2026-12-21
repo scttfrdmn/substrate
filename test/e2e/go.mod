@@ -19,6 +19,7 @@ require (
 	github.com/aws/aws-sdk-go-v2/service/configservice v1.78.2
 	github.com/aws/aws-sdk-go-v2/service/dynamodb v1.76.2
 	github.com/aws/aws-sdk-go-v2/service/ec2 v1.356.1
+	github.com/aws/aws-sdk-go-v2/service/eks v1.108.2
 	github.com/aws/aws-sdk-go-v2/service/iam v1.72.2
 	github.com/aws/aws-sdk-go-v2/service/lambda v1.122.1
 	github.com/aws/aws-sdk-go-v2/service/organizations v1.66.2

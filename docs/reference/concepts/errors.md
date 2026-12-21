@@ -787,7 +787,7 @@ REST-JSON and REST-XML requests cannot be told apart, since a REST call names it
 method and path. Of the 445 models in the botocore release the wire model is vendored from, four
 are REST-XML: CloudFront, Route 53, S3 and S3 Control. All four are emulated, so none reaches this
 classification. REST-JSON is the protocol of 265 of them, and it is the answer for any other REST
-request, which is what EKS and FIS clients parse.
+request, which is what Amazon MQ and FIS clients parse.
 
 The authorization gate's code follows the same classification, so a refusal for such a service is
 `AccessDeniedException` in a JSON or CBOR envelope and `AccessDenied` in an XML one.

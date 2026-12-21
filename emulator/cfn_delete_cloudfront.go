@@ -37,6 +37,12 @@ var cfnSequencedDeleters = map[string]func(context.Context, *StackDeployer, Depl
 	"AWS::EC2::FlowLog":                     cfnEC2NetworkDeleter(cfnFlowLogDeleter),
 	"AWS::EC2::SubnetNetworkAclAssociation": cfnEC2NetworkSequencedDeleter(cfnDeleteSubnetNetworkACLAssociation),
 	"AWS::EC2::VPCDHCPOptionsAssociation":   cfnEC2NetworkSequencedDeleter(cfnDeleteVPCDHCPOptionsAssociation),
+	// EKS's seeded deletes are waited on until the resource is gone (cfnDeleteEKSAndWait).
+	"AWS::EKS::Cluster":                cfnDeleteEKSAndWait(pathDeleter("eks", "/clusters/")),
+	"AWS::EKS::Nodegroup":              cfnDeleteEKSAndWait(cfnEKSChildDeleter("node-groups")),
+	"AWS::EKS::FargateProfile":         cfnDeleteEKSAndWait(cfnEKSChildDeleter("fargate-profiles")),
+	"AWS::EKS::Addon":                  cfnDeleteEKSAndWait(cfnEKSAddonDeleter),
+	"AWS::EKS::IdentityProviderConfig": cfnDeleteEKSAndWait(cfnEKSIdentityProviderConfigDeleter),
 }
 
 // cfnDeleteCloudFrontDistribution deletes a distribution the way CloudFormation does and

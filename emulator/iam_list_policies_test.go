@@ -18,7 +18,7 @@ import (
 // ListPolicies filters (#497).
 //
 // The operation parsed Scope and PathPrefix and applied neither, and it listed only policies
-// created through CreatePolicy — so the 52 bundled AWS managed policies were invisible to
+// created through CreatePolicy — so the 55 bundled AWS managed policies were invisible to
 // every listing. `--scope AWS` returned whatever the caller happened to have created. The
 // pairing that breaks is the one a reader assumes: an ARN GetPolicy resolves appeared in no
 // listing, so a consumer discovering a policy rather than hardcoding its ARN had no testable
@@ -291,7 +291,7 @@ func TestListPolicies_OnlyAttachedNarrows(t *testing.T) {
 	assert.Contains(t, off.arns(), unattached)
 }
 
-// TestListPolicies_PaginationHoldsWithTheCatalog is the criterion the extra ~52 entries put
+// TestListPolicies_PaginationHoldsWithTheCatalog is the criterion the extra ~55 entries put
 // at risk: the result set is now large enough to page by default, so a marker that was
 // merely untested is now on every caller's path.
 func TestListPolicies_PaginationHoldsWithTheCatalog(t *testing.T) {
@@ -411,7 +411,7 @@ func TestListPolicies_RefusesBadInput(t *testing.T) {
 // The reference says PermissionsPolicy lists "permissions policies" and PermissionsBoundary
 // lists "the policies used to set permissions boundaries"; it does not say which side an
 // entirely-unused policy falls on, and in a fresh substrate every bundled policy is unused.
-// Guessing that unattached means "not a permissions policy" would drop all 52 from a
+// Guessing that unattached means "not a permissions policy" would drop all 55 from a
 // filtered listing — the same failure #497 reports, under a different parameter. So a valid
 // value is accepted and narrows nothing, and docs/reference/iam.md says so.
 func TestListPolicies_AcceptsAValidPolicyUsageFilter(t *testing.T) {

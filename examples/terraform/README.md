@@ -8,7 +8,9 @@ function from a zip. The VPC also carries its network controls: the default netw
 ACL with two rules, a DHCP option set, and a flow log. An EC2 instance launches into the subnet from
 the public Amazon Linux 2023 parameter, with stop protection and a `terminate` shutdown behavior.
 The VPC is peered with a VPC in a second Region, the connection accepted through a provider alias
-for that Region, and routes to it.
+for that Region, and routes to it. An EKS cluster in a second subnet, private-endpoint only with its secrets
+encrypted under the KMS key, carries a managed node group, a Fargate profile, the `vpc-cni` add-on
+and an access entry; substrate records them and starts no nodes.
 
 ## Run it
 

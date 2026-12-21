@@ -37,9 +37,29 @@ func tfProviderVersion(t *testing.T, src string) string {
 // tfAddresses is every address `terraform state list` reports after the apply: the
 // fourteen kinds of resource the roadmap review applied (#1597), the bucket's public-access
 // block and default encryption, the VPC's network controls (#1614), an EC2 instance and the
-// public parameter naming its AMI (#1738), its peering with a VPC in a second Region (#1719), and
-// the policy documents the IAM resources are built from.
+// public parameter naming its AMI (#1738), its peering with a VPC in a second Region (#1719), an
+// EKS cluster with its node group, Fargate profile, add-on and access entry (#1716), and the
+// policy documents and add-on version the resources are built from.
 var tfAddresses = []string{
+	"aws_eks_access_entry.handler",
+	"aws_eks_access_policy_association.handler",
+	"aws_eks_addon.vpc_cni",
+	"aws_eks_cluster.main",
+	"aws_eks_fargate_profile.batch",
+	"aws_eks_node_group.main",
+	"aws_iam_role.eks_cluster",
+	"aws_iam_role.eks_node",
+	"aws_iam_role.eks_pods",
+	"aws_iam_role_policy_attachment.eks_cluster",
+	"aws_iam_role_policy_attachment.eks_node_cni",
+	"aws_iam_role_policy_attachment.eks_node_ecr",
+	"aws_iam_role_policy_attachment.eks_node_worker",
+	"aws_iam_role_policy_attachment.eks_pods",
+	"aws_subnet.second",
+	"data.aws_eks_addon_version.vpc_cni",
+	"data.aws_iam_policy_document.assume_ec2",
+	"data.aws_iam_policy_document.assume_eks",
+	"data.aws_iam_policy_document.assume_fargate_pods",
 	"data.aws_iam_policy_document.assume_flow_logs",
 	"data.aws_iam_policy_document.assume_lambda",
 	"data.aws_iam_policy_document.handler",
@@ -235,6 +255,7 @@ func assertTerraformOutputs(t *testing.T, raw string) {
 		{"topic_arn", "arn:aws:sns:" + iacRegion + ":" + iacAccount + ":substrate-tf-alerts"},
 		{"table_name", "substrate-tf-items"},
 		{"function_arn", "arn:aws:lambda:" + iacRegion + ":" + iacAccount + ":function:substrate-tf-handler"},
+		{"eks_endpoint", "https://"},
 	}
 	for _, c := range checks {
 		if got := outputs[c.name].Value; !strings.HasPrefix(got, c.prefix) {
@@ -288,6 +309,12 @@ func assertTerraformResources(t *testing.T, ts *emulator.TestServer) {
 	status, body = ec2Query(t, ts, "Action=DescribeVolumes&Filter.1.Name=attachment.instance-id&Filter.1.Value.1="+instanceID)
 	if status != 200 || xmlElement(body, "encrypted") != "true" {
 		t.Errorf("DescribeVolumes: the root volume is not encrypted: %d %s", status, body)
+	}
+
+	status, body = awsCall(t, ts, "eks."+iacRegion+".amazonaws.com", "GET",
+		"/clusters/substrate-tf-eks/node-groups/workers", "", nil, "")
+	if status != 200 || !strings.Contains(body, `"status":"ACTIVE"`) {
+		t.Errorf("DescribeNodegroup: %d %s", status, body)
 	}
 }
 

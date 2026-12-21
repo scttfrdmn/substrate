@@ -9,8 +9,8 @@ import (
 // AWS managed policies.
 var managedPolicyDate = time.Date(2015, 1, 1, 0, 0, 0, 0, time.UTC)
 
-// managedPolicies holds the 52 bundled AWS managed policies — 47 human-operator policies
-// and, at the end of the slice, the five service-role policies an instance profile or
+// managedPolicies holds the 55 bundled AWS managed policies — 47 human-operator policies
+// and, at the end of the slice, the eight service-role policies an instance profile or
 // execution role carries.
 // Policy documents sourced from https://docs.aws.amazon.com/aws-managed-policy/latest/reference/
 // The slice itself is never mutated after package initialisation.
@@ -2172,6 +2172,81 @@ var managedPolicies = []*IAMPolicy{
 				Resource: StringOrSlice{"*"},
 			},
 		}})),
+
+	// The three further policies an EKS cluster's IAM roles attach (#1716): the VPC CNI's on the
+	// node role, the VPC resource controller's on the cluster role, and the Fargate pod execution
+	// role's. Documents and versions from each policy's page in the AWS Managed Policy Reference.
+	withVersion("v6", mp("AmazonEKS_CNI_Policy", "ANPAI3VAJF5ZCRZ7MCQG3",
+		"This policy provides the Amazon VPC CNI Plugin (amazon-vpc-cni-k8s) the permissions it requires to modify the IP address configuration on your EKS worker nodes. This permission set allows the CNI to list, describe, and modify Elastic Network Interfaces on your behalf. More information on the AWS VPC CNI Plugin is available here: https://github.com/aws/amazon-vpc-cni-k8s",
+		PolicyDocument{Version: "2012-10-17", Statement: []PolicyStatement{
+			{
+				Sid:    "AmazonEKSCNIPolicy",
+				Effect: IAMEffectAllow,
+				Action: StringOrSlice{
+					"ec2:AssignPrivateIpAddresses",
+					"ec2:AttachNetworkInterface",
+					"ec2:CreateNetworkInterface",
+					"ec2:DeleteNetworkInterface",
+					"ec2:DescribeInstances",
+					"ec2:DescribeTags",
+					"ec2:DescribeNetworkInterfaces",
+					"ec2:DescribeInstanceTypes",
+					"ec2:DescribeSubnets",
+					"ec2:DescribeSecurityGroups",
+					"ec2:DetachNetworkInterface",
+					"ec2:ModifyNetworkInterfaceAttribute",
+					"ec2:UnassignPrivateIpAddresses",
+				},
+				Resource: StringOrSlice{"*"},
+			},
+			{
+				Sid:      "AmazonEKSCNIPolicyENITag",
+				Effect:   IAMEffectAllow,
+				Action:   StringOrSlice{"ec2:CreateTags"},
+				Resource: StringOrSlice{"arn:aws:ec2:*:*:network-interface/*"},
+			},
+		}})),
+
+	mp("AmazonEKSVPCResourceController", "ANPAI3VAJF5ZCRZ7MCQG4",
+		"Policy used by VPC Resource Controller to manage ENI and IPs for worker nodes.",
+		PolicyDocument{Version: "2012-10-17", Statement: []PolicyStatement{
+			{
+				Effect:   IAMEffectAllow,
+				Action:   StringOrSlice{"ec2:CreateNetworkInterfacePermission"},
+				Resource: StringOrSlice{"*"},
+				Condition: map[string]map[string]StringOrSlice{
+					"ForAnyValue:StringEquals": {"ec2:ResourceTag/eks:eni:owner": {"eks-vpc-resource-controller"}},
+				},
+			},
+			{
+				Effect: IAMEffectAllow,
+				Action: StringOrSlice{
+					"ec2:CreateNetworkInterface",
+					"ec2:DetachNetworkInterface",
+					"ec2:ModifyNetworkInterfaceAttribute",
+					"ec2:DeleteNetworkInterface",
+					"ec2:AttachNetworkInterface",
+					"ec2:UnassignPrivateIpAddresses",
+					"ec2:AssignPrivateIpAddresses",
+				},
+				Resource: StringOrSlice{"*"},
+			},
+		}}),
+
+	mp("AmazonEKSFargatePodExecutionRolePolicy", "ANPAI3VAJF5ZCRZ7MCQG5",
+		"Provides access to other AWS service resources that are required to run Amazon EKS pods on AWS Fargate",
+		PolicyDocument{Version: "2012-10-17", Statement: []PolicyStatement{
+			{
+				Effect: IAMEffectAllow,
+				Action: StringOrSlice{
+					"ecr:GetAuthorizationToken",
+					"ecr:BatchCheckLayerAvailability",
+					"ecr:GetDownloadUrlForLayer",
+					"ecr:BatchGetImage",
+				},
+				Resource: StringOrSlice{"*"},
+			},
+		}}),
 }
 
 // withVersion overrides a bundled policy's default version ID.
@@ -2232,7 +2307,7 @@ func initManagedPolicyMap() {
 	}
 }
 
-// ListManagedPolicies returns all 52 bundled AWS managed policies.
+// ListManagedPolicies returns all 55 bundled AWS managed policies.
 func ListManagedPolicies() []*IAMPolicy {
 	return managedPolicies
 }

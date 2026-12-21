@@ -151,6 +151,13 @@ var cfnResourceDeployers = map[string]cfnDeployFunc{
 	"AWS::FSx::FileSystem": (*StackDeployer).deployFSxFileSystem,
 	// v0.34.0 — RDS Aurora cluster and MSK.
 	"AWS::MSK::Cluster": (*StackDeployer).deployMSKCluster,
+	// EKS (#1716).
+	"AWS::EKS::Cluster":                (*StackDeployer).deployEKSCluster,
+	"AWS::EKS::Nodegroup":              (*StackDeployer).deployEKSNodegroup,
+	"AWS::EKS::FargateProfile":         (*StackDeployer).deployEKSFargateProfile,
+	"AWS::EKS::Addon":                  (*StackDeployer).deployEKSAddon,
+	"AWS::EKS::AccessEntry":            (*StackDeployer).deployEKSAccessEntry,
+	"AWS::EKS::IdentityProviderConfig": (*StackDeployer).deployEKSIdentityProviderConfig,
 	// v0.32.0 — extended CFN stubs.
 	"AWS::OpenSearchService::Domain":     cfnDeployOpenSearch("AWS::OpenSearchService::Domain"),
 	"AWS::Elasticsearch::Domain":         cfnDeployOpenSearch("AWS::Elasticsearch::Domain"),

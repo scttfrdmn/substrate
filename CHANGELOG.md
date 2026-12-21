@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - EC2: VPC peering connections across accounts and Regions — create, accept, reject, delete, describe, modify options — with seeded transitions and routes to them (#1719).
+- EKS: new plugin (40 operations) for clusters, name-only node groups, Fargate profiles, add-ons, access entries and OIDC configs, with seeded lifecycles, six `AWS::EKS::*` CloudFormation types and three IAM managed policies (#1716).
 - S3 Control: new plugin for account Block Public Access, which S3 enforces, access points with policies, tagging and `AWS::S3::AccessPoint`; actions authorize as `s3:` (#1717).
 
 ### Compatibility

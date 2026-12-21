@@ -252,6 +252,7 @@ func TestIAMActions_RepresentativeActionPerPlugin(t *testing.T) {
 		{"ecr", "DeletePullThroughCacheRule", "", "", "ecr:DeletePullThroughCacheRule"},
 		{"ecs", "DeleteCluster", "", "", "ecs:DeleteCluster"},
 		{"efs", "DeleteFileSystem", "", "", "elasticfilesystem:DeleteFileSystem"},
+		{"eks", "DeleteCluster", "", "", "eks:DeleteCluster"},
 		{"elasticache", "DeleteCacheCluster", "", "", "elasticache:DeleteCacheCluster"},
 		{"elasticloadbalancing", "DeleteListener", "", "", "elasticloadbalancing:DeleteListener"},
 		{"emrserverless", "StartJobRun", "", "", "emr-serverless:StartJobRun"},

@@ -125,6 +125,7 @@ var iamServices = map[string]iamService{
 	"ecr":                  {prefix: "ecr"},
 	"ecs":                  {prefix: "ecs"},
 	"efs":                  {prefix: "elasticfilesystem"},
+	"eks":                  {prefix: "eks"},
 	"elasticache":          {prefix: "elasticache"},
 	"elasticloadbalancing": {prefix: "elasticloadbalancing"},
 	"emrserverless":        {prefix: "emr-serverless"},

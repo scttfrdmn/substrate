@@ -47,7 +47,8 @@ S3 address.
 [`examples/terraform`](https://github.com/scttfrdmn/substrate/tree/main/examples/terraform) is a
 complete configuration: a VPC, a subnet, a security group, an IAM role and policy, a versioned S3
 bucket, an SQS queue, an SNS topic, a DynamoDB table, a KMS key, a Secrets Manager secret, a
-CloudWatch alarm, an EventBridge rule, a log group and a Lambda function from a zip.
+CloudWatch alarm, an EventBridge rule, a log group, a Lambda function from a zip, and an EKS cluster
+with a node group, a Fargate profile, an add-on and an access entry.
 
 ## AWS CDK
 

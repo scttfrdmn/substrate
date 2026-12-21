@@ -91,6 +91,8 @@ var restSignalPlugins = []struct {
 	{"efs", restSignalReq{method: http.MethodDelete,
 		url: "https://elasticfilesystem.us-east-1.amazonaws.com/2015-02-01/file-systems/fs-1", signing: "elasticfilesystem"},
 		"DeleteFileSystem"},
+	{"eks", restSignalReq{method: http.MethodDelete, url: "https://eks.us-east-1.amazonaws.com/clusters/prod",
+		signing: "eks"}, "DeleteCluster"},
 	{"emrserverless", restSignalReq{method: http.MethodDelete,
 		url: "https://emr-serverless.us-east-1.amazonaws.com/applications/app1", signing: "emr-serverless"}, "DeleteApplication"},
 	{"fis", restSignalReq{method: http.MethodDelete, url: "https://fis.us-east-1.amazonaws.com/experimentTemplates/t1",

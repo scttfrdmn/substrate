@@ -183,8 +183,8 @@ func TestAttachPolicy_AnARNGetPolicyResolvesIsNeverRefused(t *testing.T) {
 }
 
 func TestAttachPolicy_AnUnbundledAWSManagedARNSucceedsWithAWarning(t *testing.T) {
-	// Substrate bundles 52 of roughly 1,200 AWS managed policies. AmazonAthenaFullAccess is
-	// real and is not one of the 52, which is exactly the case that must not be refused:
+	// Substrate bundles 55 of roughly 1,200 AWS managed policies. AmazonAthenaFullAccess is
+	// real and is not one of the 55, which is exactly the case that must not be refused:
 	// refusing it would fail an attach that succeeds against AWS.
 	const arn = "arn:aws:iam::aws:policy/AmazonAthenaFullAccess"
 	_, bundled := emulator.GetManagedPolicy(arn)
