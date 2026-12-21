@@ -2,6 +2,7 @@ package emulator_test
 
 import (
 	"bytes"
+	"context"
 	"encoding/xml"
 	"errors"
 	"fmt"
@@ -76,8 +77,9 @@ func (s pcxSide) call(t *testing.T, params map[string]string) (int, []byte) {
 	return resp.StatusCode, got
 }
 
-// try sends params and returns the status, for a goroutine, which may not fail the test.
-func (s pcxSide) try(params map[string]string) (int, error) {
+// fetch sends params and returns the status and body, for a goroutine, which may not fail the
+// test.
+func (s pcxSide) fetch(params map[string]string) (int, []byte, error) {
 	form := url.Values{"Version": {"2016-11-15"}}
 	for k, v := range params {
 		form.Set(k, v)
@@ -85,7 +87,7 @@ func (s pcxSide) try(params map[string]string) (int, error) {
 	body := []byte(form.Encode())
 	req, err := http.NewRequest(http.MethodPost, s.srv.URL+"/", bytes.NewReader(body))
 	if err != nil {
-		return 0, err
+		return 0, nil, err
 	}
 	req.Host = "ec2." + s.region + ".amazonaws.com"
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
@@ -94,13 +96,20 @@ func (s pcxSide) try(params map[string]string) (int, error) {
 	}
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
-		return 0, err
+		return 0, nil, err
 	}
 	defer resp.Body.Close() //nolint:errcheck
-	if _, err := io.Copy(io.Discard, resp.Body); err != nil {
-		return 0, err
+	got, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return 0, nil, err
 	}
-	return resp.StatusCode, nil
+	return resp.StatusCode, got, nil
+}
+
+// try sends params and returns the status, for a goroutine, which may not fail the test.
+func (s pcxSide) try(params map[string]string) (int, error) {
+	status, _, err := s.fetch(params)
+	return status, err
 }
 
 // ok sends params, requires a 200 and decodes the body into v when v is not nil.
@@ -218,8 +227,9 @@ func (s pcxSide) sees(t *testing.T, id string) bool {
 	return false
 }
 
-// ec2CreatePeeringID requests a connection within the default account and Region from vpcID to a
-// new VPC in peerCIDR, and returns its ID, for a test that needs a route target to exist.
+// ec2CreatePeeringID makes an active connection within the default account and Region from vpcID
+// to a new VPC in peerCIDR, and returns its ID, for a test that needs a route target that exists
+// and carries traffic.
 func ec2CreatePeeringID(t *testing.T, ts *httptest.Server, vpcID, peerCIDR string) string {
 	t.Helper()
 	var doc struct {
@@ -229,6 +239,7 @@ func ec2CreatePeeringID(t *testing.T, ts *httptest.Server, vpcID, peerCIDR strin
 		"Action": "CreateVpcPeeringConnection", "VpcId": vpcID, "PeerVpcId": ec2CreateVPC(t, ts, peerCIDR),
 	}, &doc)
 	require.True(t, strings.HasPrefix(doc.ID, "pcx-"), doc.ID)
+	ec2OK(t, ts, pcxAct("AcceptVpcPeeringConnection", doc.ID))
 	return doc.ID
 }
 
@@ -870,6 +881,8 @@ func TestEC2_VpcPeering_StoreFaultsAreInternalErrors(t *testing.T) {
 		ec2FleetXML(t, ts, map[string]string{"Action": "CreateVpcPeeringConnection", "VpcId": w.vpc1, "PeerVpcId": w.vpc3}, &doc)
 		w.active = doc.ID
 		ec2OK(t, ts, pcxAct("AcceptVpcPeeringConnection", w.active))
+		ec2OK(t, ts, map[string]string{"Action": "CreateRoute", "RouteTableId": ec2MainRouteTableOf(t, ts, w.vpc1),
+			"DestinationCidrBlock": "10.3.0.0/16", "VpcPeeringConnectionId": w.active})
 		resp, err := http.Post(ts.URL+"/v1/ec2/vpc-peering-connection-state", "application/json",
 			strings.NewReader(`{"vpcPeeringConnectionId":"*","pendingObservations":1}`))
 		require.NoError(t, err)
@@ -928,7 +941,13 @@ func TestEC2_VpcPeering_StoreFaultsAreInternalErrors(t *testing.T) {
 		}},
 		{"route, connection read", "Get", "pcx:", func(w world) map[string]string {
 			return map[string]string{"Action": "CreateRoute", "RouteTableId": ec2MainRouteTableOf(t, w.ts, w.vpc1),
-				"DestinationCidrBlock": "10.3.0.0/16", "VpcPeeringConnectionId": w.active}
+				"DestinationCidrBlock": "10.9.0.0/16", "VpcPeeringConnectionId": w.active}
+		}},
+		{"route table describe, connection read", "Get", "pcx:", func(world) map[string]string {
+			return map[string]string{"Action": "DescribeRouteTables"}
+		}},
+		{"route table describe, seed read", "Get", "status:", func(world) map[string]string {
+			return map[string]string{"Action": "DescribeRouteTables"}
 		}},
 	}
 	for _, tc := range cases {
@@ -943,9 +962,24 @@ func TestEC2_VpcPeering_StoreFaultsAreInternalErrors(t *testing.T) {
 		})
 	}
 
-	// A connection whose record cannot be decoded is an error for every path that reads it.
+	// DescribeTags leaves out a copy whose seed it cannot read, as it skips any record it cannot.
 	w := build(t)
+	ec2OK(t, w.ts, map[string]string{"Action": "CreateTags", "ResourceId.1": w.pending, "Tag.1.Key": "k", "Tag.1.Value": "v"})
+	describeTags := func() string {
+		t.Helper()
+		status, body := pcxRegionCall(t, w.ts, "us-east-1", map[string]string{"Action": "DescribeTags"})
+		require.Equal(t, http.StatusOK, status, string(body))
+		return string(body)
+	}
+	require.Contains(t, describeTags(), w.pending)
+	w.state.arm("Get", "status:")
+	assert.NotContains(t, describeTags(), w.pending)
+	w.state.arm("", "")
+
+	// A connection whose record cannot be decoded is an error for every path that reads it, and
+	// left out of DescribeTags.
 	require.NoError(t, w.state.StateManager.Put(t.Context(), "ec2", "pcx:123456789012/us-east-1/"+w.pending, []byte("{")))
+	assert.NotContains(t, describeTags(), w.pending)
 	for _, params := range []map[string]string{
 		{"Action": "DescribeVpcPeeringConnections"},
 		pcxAct("AcceptVpcPeeringConnection", w.pending),
@@ -1033,4 +1067,464 @@ func pcxAssertNoBookkeepingMember(t *testing.T, action string, body []byte) {
 			path = path[:len(path)-1]
 		}
 	}
+}
+
+// TestEC2_DescribeVpcPeeringConnections_SpendsOnlyWhatItReturns pins that a describe naming one
+// connection spends that connection's seeded countdown alone.
+func TestEC2_DescribeVpcPeeringConnections_SpendsOnlyWhatItReturns(t *testing.T) {
+	t.Parallel()
+	srv := newPcxServer(t)
+	a := pcxAs(srv, pcxAccountA, "us-east-1")
+	require.Equal(t, http.StatusOK, pcxSeed(t, srv, `{"vpcPeeringConnectionId":"*","pendingObservations":2}`))
+	polled := a.create(t, a.vpc(t, "10.130.0.0/16"), a.vpc(t, "10.131.0.0/16"), nil)
+	other := a.create(t, a.vpc(t, "10.132.0.0/16"), a.vpc(t, "10.133.0.0/16"), nil)
+	assert.Equal(t, []string{"initiating-request", "initiating-request", "pending-acceptance"}, pcxStates(t, a, polled.ID, 3))
+	assert.Equal(t, []string{"initiating-request", "initiating-request", "pending-acceptance"}, pcxStates(t, a, other.ID, 3),
+		"polling another connection spent none of this one's observations")
+}
+
+// TestEC2_VpcPeering_RouteStateFollowsTheConnection pins that a route to a connection is blackhole
+// until the connection is active, active while it is, and blackhole again once it is deleted, as
+// each describe reads it, and that route.state selects on the same value.
+func TestEC2_VpcPeering_RouteStateFollowsTheConnection(t *testing.T) {
+	t.Parallel()
+	srv := newPcxServer(t)
+	a, b := pcxAs(srv, pcxAccountA, "us-east-1"), pcxAs(srv, pcxAccountB, "us-west-2")
+	vpcA, vpcB := a.vpc(t, "10.140.0.0/16"), b.vpc(t, "10.141.0.0/16")
+	rtbA, rtbB := ec2MainRouteOf(t, a, vpcA), ec2MainRouteOf(t, b, vpcB)
+	created := a.create(t, vpcA, vpcB, map[string]string{"PeerOwnerId": pcxAccountB, "PeerRegion": "us-west-2"})
+	routeState := func(s pcxSide, rtb string) string {
+		t.Helper()
+		var doc struct {
+			Routes []struct {
+				Pcx   string `xml:"vpcPeeringConnectionId"`
+				State string `xml:"state"`
+			} `xml:"routeTableSet>item>routeSet>item"`
+		}
+		s.ok(t, map[string]string{"Action": "DescribeRouteTables", "RouteTableId.1": rtb}, &doc)
+		for _, r := range doc.Routes {
+			if r.Pcx == created.ID {
+				return r.State
+			}
+		}
+		t.Fatalf("%s has no route to %s", rtb, created.ID)
+		return ""
+	}
+	selects := func(s pcxSide, state string) []string {
+		t.Helper()
+		var doc struct {
+			IDs []string `xml:"routeTableSet>item>routeTableId"`
+		}
+		s.ok(t, map[string]string{"Action": "DescribeRouteTables", "Filter.1.Name": "route.state", "Filter.1.Value.1": state}, &doc)
+		return doc.IDs
+	}
+
+	a.ok(t, map[string]string{"Action": "CreateRoute", "RouteTableId": rtbA, "DestinationCidrBlock": "10.141.0.0/16",
+		"VpcPeeringConnectionId": created.ID}, nil)
+	assert.Equal(t, "blackhole", routeState(a, rtbA), "a route to a pending-acceptance connection")
+	assert.Equal(t, []string{rtbA}, selects(a, "blackhole"))
+
+	b.ok(t, pcxAct("AcceptVpcPeeringConnection", created.ID), nil)
+	assert.Equal(t, "active", routeState(a, rtbA), "the accept makes the route written while pending active")
+	assert.Empty(t, selects(a, "blackhole"))
+	b.ok(t, map[string]string{"Action": "CreateRoute", "RouteTableId": rtbB, "DestinationCidrBlock": "10.140.0.0/16",
+		"VpcPeeringConnectionId": created.ID}, nil)
+	assert.Equal(t, "active", routeState(b, rtbB))
+
+	a.ok(t, pcxAct("DeleteVpcPeeringConnection", created.ID), nil)
+	assert.Equal(t, "blackhole", routeState(a, rtbA))
+	assert.Equal(t, "blackhole", routeState(b, rtbB))
+	srv.AdvanceTime(3 * 24 * time.Hour)
+	assert.Equal(t, "blackhole", routeState(b, rtbB), "a route to a connection no longer visible stays blackhole")
+	assert.Equal(t, []string{rtbB}, selects(b, "blackhole"))
+}
+
+// TestEC2_VpcPeering_RouteFromAnotherVPCIsRefused pins that CreateRoute and ReplaceRoute refuse a
+// connection the route table's VPC is not a side of, and accept either VPC's table for a connection
+// within one account and Region.
+func TestEC2_VpcPeering_RouteFromAnotherVPCIsRefused(t *testing.T) {
+	t.Parallel()
+	srv := newPcxServer(t)
+	a := pcxAs(srv, pcxAccountA, "us-east-1")
+	vpc1, vpc2, vpc3 := a.vpc(t, "10.150.0.0/16"), a.vpc(t, "10.151.0.0/16"), a.vpc(t, "10.152.0.0/16")
+	created := a.create(t, vpc1, vpc2, nil)
+	a.ok(t, pcxAct("AcceptVpcPeeringConnection", created.ID), nil)
+	rtb3 := ec2MainRouteOf(t, a, vpc3)
+	want := "route table " + rtb3 + " and network gateway " + created.ID + " belong to different networks"
+
+	assert.Equal(t, want, a.refuse(t, map[string]string{"Action": "CreateRoute", "RouteTableId": rtb3,
+		"DestinationCidrBlock": "10.151.0.0/16", "VpcPeeringConnectionId": created.ID}, "InvalidParameterValue"))
+	a.ok(t, map[string]string{"Action": "CreateRoute", "RouteTableId": rtb3, "DestinationCidrBlock": "10.151.0.0/16",
+		"TransitGatewayId": "tgw-0123456789abcdef0"}, nil)
+	assert.Equal(t, want, a.refuse(t, map[string]string{"Action": "ReplaceRoute", "RouteTableId": rtb3,
+		"DestinationCidrBlock": "10.151.0.0/16", "VpcPeeringConnectionId": created.ID}, "InvalidParameterValue"))
+
+	for _, vpc := range []string{vpc1, vpc2} {
+		a.ok(t, map[string]string{"Action": "CreateRoute", "RouteTableId": ec2MainRouteOf(t, a, vpc),
+			"DestinationCidrBlock": "10.200.0.0/16", "VpcPeeringConnectionId": created.ID}, nil)
+	}
+}
+
+// TestEC2_VpcPeering_ModifyChecksDNSHostnamesOnlyToAllowDNS pins that the DNS-hostnames check
+// refuses only a request allowing DNS resolution: turning it off, or changing another member of a
+// connection that already allows it, succeeds whatever the VPCs' DNS hostnames.
+func TestEC2_VpcPeering_ModifyChecksDNSHostnamesOnlyToAllowDNS(t *testing.T) {
+	t.Parallel()
+	srv := newPcxServer(t)
+	a := pcxAs(srv, pcxAccountA, "us-east-1")
+	vpc1, vpc2 := a.vpc(t, "10.160.0.0/16"), a.vpc(t, "10.161.0.0/16")
+	created := a.create(t, vpc1, vpc2, nil)
+	a.ok(t, pcxAct("AcceptVpcPeeringConnection", created.ID), nil)
+	modify := func(member, value string) map[string]string {
+		return map[string]string{"Action": "ModifyVpcPeeringConnectionOptions", "VpcPeeringConnectionId": created.ID,
+			"RequesterPeeringConnectionOptions." + member: value}
+	}
+	hostnames := func(value string) {
+		for _, id := range []string{vpc1, vpc2} {
+			a.ok(t, map[string]string{"Action": "ModifyVpcAttribute", "VpcId": id, "EnableDnsHostnames.Value": value}, nil)
+		}
+	}
+
+	a.ok(t, modify("AllowDnsResolutionFromRemoteVpc", "false"), nil)
+	a.refuse(t, modify("AllowDnsResolutionFromRemoteVpc", "true"), "InvalidVpcPeeringConnectionState.DnsHostnamesDisabled")
+	hostnames("true")
+	a.ok(t, modify("AllowDnsResolutionFromRemoteVpc", "true"), nil)
+	hostnames("false")
+	a.ok(t, modify("AllowEgressFromLocalClassicLinkToRemoteVpc", "true"), nil)
+	assert.True(t, a.one(t, created.ID).Requester.Options.DNS, "a change to another member keeps DNS resolution")
+	a.ok(t, modify("AllowDnsResolutionFromRemoteVpc", "false"), nil)
+	assert.False(t, a.one(t, created.ID).Requester.Options.DNS)
+}
+
+// TestEC2_VpcPeering_DescribeTagsHidesAVanishedConnection pins that DescribeTags stops listing a
+// connection's tags when DescribeVpcPeeringConnections stops listing the connection.
+func TestEC2_VpcPeering_DescribeTagsHidesAVanishedConnection(t *testing.T) {
+	t.Parallel()
+	srv := newPcxServer(t)
+	a := pcxAs(srv, pcxAccountA, "us-east-1")
+	created := a.create(t, a.vpc(t, "10.170.0.0/16"), a.vpc(t, "10.171.0.0/16"), map[string]string{
+		"TagSpecification.1.ResourceType": "vpc-peering-connection",
+		"TagSpecification.1.Tag.1.Key":    "Name", "TagSpecification.1.Tag.1.Value": "gone-soon",
+	})
+	tags := func() []string {
+		var doc struct {
+			IDs []string `xml:"tagSet>item>resourceId"`
+		}
+		a.ok(t, map[string]string{"Action": "DescribeTags", "Filter.1.Name": "resource-type",
+			"Filter.1.Value.1": "vpc-peering-connection"}, &doc)
+		return doc.IDs
+	}
+	a.ok(t, pcxAct("DeleteVpcPeeringConnection", created.ID), nil)
+	assert.Equal(t, []string{created.ID}, tags(), "a deleted connection is visible for 2 hours")
+	srv.AdvanceTime(2 * time.Hour)
+	require.False(t, a.sees(t, created.ID))
+	assert.Empty(t, tags())
+}
+
+// TestEC2_VpcPeering_SeededFailureStaysVisible pins that a failure a seed reports is visible to
+// the requester for as long as the seed governs it, however old the request.
+func TestEC2_VpcPeering_SeededFailureStaysVisible(t *testing.T) {
+	t.Parallel()
+	srv := newPcxServer(t)
+	a, b := pcxAs(srv, pcxAccountA, "us-east-1"), pcxAs(srv, pcxAccountB, "us-east-1")
+	created := a.create(t, a.vpc(t, "10.180.0.0/16"), b.vpc(t, "10.181.0.0/16"), map[string]string{"PeerOwnerId": pcxAccountB})
+	srv.AdvanceTime(3 * time.Hour)
+	require.Equal(t, http.StatusOK, pcxSeed(t, srv, `{"vpcPeeringConnectionId":"*","finalState":"failed"}`))
+	assert.Equal(t, "failed", a.one(t, created.ID).Status.Code, "a late wildcard seed does not hide an older request")
+	srv.AdvanceTime(3 * time.Hour)
+	assert.True(t, a.sees(t, created.ID))
+	assert.False(t, b.sees(t, created.ID), "a failure is visible to the requester only")
+	assert.Contains(t, a.refuse(t, pcxAct("DeleteVpcPeeringConnection", created.ID), "InvalidStateTransition"), "from failed to deleting")
+}
+
+// pcxDescribeCodes describes id from s and returns each listed connection's status code, for a
+// goroutine, which may not fail the test.
+func pcxDescribeCodes(s pcxSide, id string) ([]string, error) {
+	status, body, err := s.fetch(map[string]string{"Action": "DescribeVpcPeeringConnections", "VpcPeeringConnectionId.1": id})
+	if err != nil {
+		return nil, err
+	}
+	if status != http.StatusOK {
+		return nil, fmt.Errorf("describe %s: %d: %s", id, status, body)
+	}
+	var doc struct {
+		Codes []string `xml:"vpcPeeringConnectionSet>item>status>code"`
+	}
+	if err := xml.Unmarshal(body, &doc); err != nil {
+		return nil, err
+	}
+	return doc.Codes, nil
+}
+
+// TestEC2_VpcPeering_ConcurrentDescribeSeesTheAcceptWhole races describes against an accept that
+// restarts a seeded countdown. Each describe sees the connection from one side of the accept or
+// the other, so no describe reports a state from before the accept on the restarted countdown,
+// and the accept's provisioning observations number exactly the seed's count.
+func TestEC2_VpcPeering_ConcurrentDescribeSeesTheAcceptWhole(t *testing.T) {
+	t.Parallel()
+	srv := newPcxServer(t)
+	a := pcxAs(srv, pcxAccountA, "us-east-1")
+	const pending = 2
+	require.Equal(t, http.StatusOK, pcxSeed(t, srv, fmt.Sprintf(`{"vpcPeeringConnectionId":"*","pendingObservations":%d}`, pending)))
+	for i := range 6 {
+		created := a.create(t, a.vpc(t, fmt.Sprintf("10.%d.0.0/16", 190+2*i)), a.vpc(t, fmt.Sprintf("10.%d.0.0/16", 191+2*i)), nil)
+		pcxStates(t, a, created.ID, pending+1)
+
+		var mu sync.Mutex
+		var codes []string
+		var errs []error
+		var wg sync.WaitGroup
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			status, err := a.try(pcxAct("AcceptVpcPeeringConnection", created.ID))
+			if err == nil && status != http.StatusOK {
+				err = fmt.Errorf("accept: %d", status)
+			}
+			mu.Lock()
+			errs = append(errs, err)
+			mu.Unlock()
+		}()
+		for range 4 {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for range 3 {
+					got, err := pcxDescribeCodes(a, created.ID)
+					mu.Lock()
+					codes = append(codes, got...)
+					errs = append(errs, err)
+					mu.Unlock()
+				}
+			}()
+		}
+		wg.Wait()
+		for _, err := range errs {
+			require.NoError(t, err)
+		}
+		for range pending + 1 {
+			codes = append(codes, a.one(t, created.ID).Status.Code)
+		}
+		provisioning := 0
+		for _, code := range codes {
+			assert.Contains(t, []string{"pending-acceptance", "provisioning", "active"}, code)
+			if code == "provisioning" {
+				provisioning++
+			}
+		}
+		assert.Equal(t, pending, provisioning, "the accept's countdown is spent once per observation: %v", codes)
+	}
+}
+
+// pcxRegionCall sends params to ts as its default account in region and returns the status and
+// body.
+func pcxRegionCall(t *testing.T, ts *httptest.Server, region string, params map[string]string) (int, []byte) {
+	t.Helper()
+	form := url.Values{"Version": {"2016-11-15"}}
+	for k, v := range params {
+		form.Set(k, v)
+	}
+	req, err := http.NewRequest(http.MethodPost, ts.URL+"/", strings.NewReader(form.Encode()))
+	require.NoError(t, err)
+	req.Host = "ec2." + region + ".amazonaws.com"
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	resp, err := http.DefaultClient.Do(req)
+	require.NoError(t, err)
+	defer resp.Body.Close() //nolint:errcheck
+	body, err := io.ReadAll(resp.Body)
+	require.NoError(t, err)
+	return resp.StatusCode, body
+}
+
+// pcxFaultRule faults one StateManager method for keys under a prefix.
+type pcxFaultRule struct{ method, prefix string }
+
+// pcxFaultState faults every armed rule, so a test can fail a write and the rollback after it.
+type pcxFaultState struct {
+	emulator.StateManager
+	mu    sync.Mutex
+	rules []pcxFaultRule
+}
+
+func (m *pcxFaultState) arm(rules ...pcxFaultRule) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.rules = rules
+}
+
+func (m *pcxFaultState) faults(method, key string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, r := range m.rules {
+		if r.method == method && strings.HasPrefix(key, r.prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+var errPcxFault = errors.New("pcx test store fault")
+
+func (m *pcxFaultState) Get(ctx context.Context, ns, key string) ([]byte, error) {
+	if m.faults("Get", key) {
+		return nil, errPcxFault
+	}
+	return m.StateManager.Get(ctx, ns, key)
+}
+
+func (m *pcxFaultState) Put(ctx context.Context, ns, key string, value []byte) error {
+	if m.faults("Put", key) {
+		return errPcxFault
+	}
+	return m.StateManager.Put(ctx, ns, key, value)
+}
+
+func (m *pcxFaultState) Delete(ctx context.Context, ns, key string) error {
+	if m.faults("Delete", key) {
+		return errPcxFault
+	}
+	return m.StateManager.Delete(ctx, ns, key)
+}
+
+// TestEC2_VpcPeering_FailedWriteLeavesBothCopiesAsTheyWere pins that a store failure part way
+// through writing a connection's two copies restores the copy already written, so the sides agree
+// and a retry succeeds. The connection runs from us-east-1 to us-west-2 within the default account,
+// so each copy has a key of its own.
+func TestEC2_VpcPeering_FailedWriteLeavesBothCopiesAsTheyWere(t *testing.T) {
+	t.Parallel()
+	const (
+		east = "pcx:123456789012/us-east-1/"
+		west = "pcx:123456789012/us-west-2/"
+	)
+	type world struct {
+		ts                   *httptest.Server
+		state                *pcxFaultState
+		vpcEast, vpcWest, id string
+	}
+	call := func(t *testing.T, w world, region string, params map[string]string) int {
+		t.Helper()
+		status, _ := pcxRegionCall(t, w.ts, region, params)
+		return status
+	}
+	vpc := func(t *testing.T, ts *httptest.Server, region, cidr string) string {
+		t.Helper()
+		status, body := pcxRegionCall(t, ts, region, map[string]string{"Action": "CreateVpc", "CidrBlock": cidr})
+		require.Equal(t, http.StatusOK, status, string(body))
+		var doc struct {
+			ID string `xml:"vpc>vpcId"`
+		}
+		require.NoError(t, xml.Unmarshal(body, &doc))
+		return doc.ID
+	}
+	createParams := func(w world) map[string]string {
+		return map[string]string{"Action": "CreateVpcPeeringConnection", "VpcId": w.vpcEast, "PeerVpcId": w.vpcWest,
+			"PeerRegion": "us-west-2"}
+	}
+	build := func(t *testing.T, accept bool) world {
+		t.Helper()
+		state := &pcxFaultState{StateManager: emulator.NewMemoryStateManager()}
+		ts := newEC2TestServerWithState(t, state)
+		w := world{ts: ts, state: state, vpcEast: vpc(t, ts, "us-east-1", "10.1.0.0/16"), vpcWest: vpc(t, ts, "us-west-2", "10.2.0.0/16")}
+		status, body := pcxRegionCall(t, ts, "us-east-1", createParams(w))
+		require.Equal(t, http.StatusOK, status, string(body))
+		var doc struct {
+			ID string `xml:"vpcPeeringConnection>vpcPeeringConnectionId"`
+		}
+		require.NoError(t, xml.Unmarshal(body, &doc))
+		w.id = doc.ID
+		if accept {
+			require.Equal(t, http.StatusOK, call(t, w, "us-west-2", pcxAct("AcceptVpcPeeringConnection", w.id)))
+		}
+		return w
+	}
+	codes := func(t *testing.T, w world, region string) []string {
+		t.Helper()
+		status, body := pcxRegionCall(t, w.ts, region, map[string]string{"Action": "DescribeVpcPeeringConnections"})
+		require.Equal(t, http.StatusOK, status, string(body))
+		var doc struct {
+			Codes []string `xml:"vpcPeeringConnectionSet>item>status>code"`
+		}
+		require.NoError(t, xml.Unmarshal(body, &doc))
+		return doc.Codes
+	}
+
+	t.Run("create", func(t *testing.T) {
+		t.Parallel()
+		state := &pcxFaultState{StateManager: emulator.NewMemoryStateManager()}
+		ts := newEC2TestServerWithState(t, state)
+		w := world{ts: ts, state: state, vpcEast: vpc(t, ts, "us-east-1", "10.1.0.0/16"), vpcWest: vpc(t, ts, "us-west-2", "10.2.0.0/16")}
+		w.state.arm(pcxFaultRule{"Put", east})
+		assert.Equal(t, http.StatusInternalServerError, call(t, w, "us-east-1", createParams(w)))
+		w.state.arm()
+		assert.Empty(t, codes(t, w, "us-west-2"), "the accepter's copy, written first, is deleted again")
+		assert.Empty(t, codes(t, w, "us-east-1"))
+		assert.Equal(t, http.StatusOK, call(t, w, "us-east-1", createParams(w)), "a retry is not VpcPeeringConnectionAlreadyExists")
+	})
+	for _, tc := range []struct {
+		name     string
+		accepted bool
+		region   string
+		action   string
+		rules    []pcxFaultRule
+		before   string
+		after    string
+	}{
+		{"accept, the caller's copy", false, "us-west-2", "AcceptVpcPeeringConnection", []pcxFaultRule{{"Put", west}}, "pending-acceptance", "active"},
+		{"accept, countdown restart", false, "us-west-2", "AcceptVpcPeeringConnection", []pcxFaultRule{{"Delete", "observed:"}}, "pending-acceptance", "active"},
+		{"accept, the other copy unreadable", false, "us-west-2", "AcceptVpcPeeringConnection", []pcxFaultRule{{"Get", east}}, "pending-acceptance", "active"},
+		{"delete, the caller's copy", true, "us-east-1", "DeleteVpcPeeringConnection", []pcxFaultRule{{"Put", east}}, "active", "deleted"},
+		{"reject, the caller's copy", false, "us-west-2", "RejectVpcPeeringConnection", []pcxFaultRule{{"Put", west}}, "pending-acceptance", "rejected"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			w := build(t, tc.accepted)
+			w.state.arm(tc.rules...)
+			assert.Equal(t, http.StatusInternalServerError, call(t, w, tc.region, pcxAct(tc.action, w.id)))
+			w.state.arm()
+			assert.Equal(t, []string{tc.before}, codes(t, w, "us-east-1"))
+			assert.Equal(t, []string{tc.before}, codes(t, w, "us-west-2"), "both copies agree")
+			require.Equal(t, http.StatusOK, call(t, w, tc.region, pcxAct(tc.action, w.id)), "a retry succeeds")
+			assert.Equal(t, []string{tc.after}, codes(t, w, "us-east-1"))
+			assert.Equal(t, []string{tc.after}, codes(t, w, "us-west-2"))
+		})
+	}
+	t.Run("a restore that fails is reported", func(t *testing.T) {
+		t.Parallel()
+		w := build(t, false)
+		w.state.arm(pcxFaultRule{"Put", west}, pcxFaultRule{"Put", east})
+		assert.Equal(t, http.StatusInternalServerError, call(t, w, "us-west-2", pcxAct("AcceptVpcPeeringConnection", w.id)))
+		w.state.arm(pcxFaultRule{"Delete", "observed:"}, pcxFaultRule{"Put", east})
+		assert.Equal(t, http.StatusInternalServerError, call(t, w, "us-west-2", pcxAct("AcceptVpcPeeringConnection", w.id)))
+	})
+	t.Run("the other copy undecodable", func(t *testing.T) {
+		t.Parallel()
+		w := build(t, false)
+		require.NoError(t, w.state.StateManager.Put(t.Context(), "ec2", east+w.id, []byte("{")))
+		assert.Equal(t, http.StatusInternalServerError, call(t, w, "us-west-2", pcxAct("AcceptVpcPeeringConnection", w.id)))
+		assert.Equal(t, []string{"pending-acceptance"}, codes(t, w, "us-west-2"))
+	})
+}
+
+// TestEC2_VpcPeering_FailedDeleteVpcKeepsItsConnections pins that a DeleteVpc a store failure
+// refuses leaves the VPC's connections as they were.
+func TestEC2_VpcPeering_FailedDeleteVpcKeepsItsConnections(t *testing.T) {
+	t.Parallel()
+	state := &pcxFaultState{StateManager: emulator.NewMemoryStateManager()}
+	ts := newEC2TestServerWithState(t, state)
+	vpc1, vpc2 := ec2CreateVPC(t, ts, "10.1.0.0/16"), ec2CreateVPC(t, ts, "10.2.0.0/16")
+	var doc struct {
+		ID string `xml:"vpcPeeringConnection>vpcPeeringConnectionId"`
+	}
+	ec2FleetXML(t, ts, map[string]string{"Action": "CreateVpcPeeringConnection", "VpcId": vpc1, "PeerVpcId": vpc2}, &doc)
+	ec2OK(t, ts, pcxAct("AcceptVpcPeeringConnection", doc.ID))
+
+	state.arm(pcxFaultRule{"Delete", "vpc:"})
+	status, _ := pcxRegionCall(t, ts, "us-east-1", map[string]string{"Action": "DeleteVpc", "VpcId": vpc2})
+	assert.Equal(t, http.StatusInternalServerError, status)
+	state.arm()
+	var described struct {
+		Codes []string `xml:"vpcPeeringConnectionSet>item>status>code"`
+	}
+	ec2FleetXML(t, ts, map[string]string{"Action": "DescribeVpcPeeringConnections"}, &described)
+	assert.Equal(t, []string{"active"}, described.Codes)
 }

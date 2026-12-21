@@ -2456,9 +2456,6 @@ func (p *EC2Plugin) deleteVPC(reqCtx *RequestContext, req *AWSRequest) (*AWSResp
 	if held {
 		return nil, ec2DependencyViolationError()
 	}
-	if err := p.deleteVPCPeeringConnections(context.Background(), reqCtx, vpcID); err != nil {
-		return nil, err
-	}
 	for _, k := range owned {
 		if err := p.state.Delete(context.Background(), ec2Namespace, k); err != nil {
 			return nil, fmt.Errorf("ec2 deleteVpc %s: %w", k, err)
@@ -2470,6 +2467,11 @@ func (p *EC2Plugin) deleteVPC(reqCtx *RequestContext, req *AWSRequest) (*AWSResp
 	// A deleted default VPC stays deleted: the tombstone stops the next request re-seeding it,
 	// as a real account does not get one back until CreateDefaultVpc (#1464).
 	if err := p.markDefaultVPCDeleted(reqCtx, vpc); err != nil {
+		return nil, err
+	}
+	// The VPC's peering connections are deleted last, once nothing the VPC holds can still fail
+	// to go, so a DeleteVpc refused by a store failure leaves them as they were.
+	if err := p.deleteVPCPeeringConnections(context.Background(), reqCtx, vpcID); err != nil {
 		return nil, err
 	}
 	type response struct {
@@ -3414,13 +3416,13 @@ func (p *EC2Plugin) createRoute(reqCtx *RequestContext, req *AWSRequest) (*AWSRe
 	if err != nil {
 		return nil, err
 	}
-	state, err := p.resolveRouteTarget(reqCtx, route)
-	if err != nil {
-		return nil, err
-	}
 	var rtb EC2RouteTable
 	if unmarshalErr := json.Unmarshal(data, &rtb); unmarshalErr != nil {
 		return nil, fmt.Errorf("ec2 createRoute unmarshal: %w", unmarshalErr)
+	}
+	state, err := p.resolveRouteTarget(reqCtx, rtb, route)
+	if err != nil {
+		return nil, err
 	}
 	for _, existing := range rtb.Routes {
 		if dest.matches(existing) {
@@ -3476,13 +3478,13 @@ func (p *EC2Plugin) replaceRoute(reqCtx *RequestContext, req *AWSRequest) (*AWSR
 	if err != nil {
 		return nil, err
 	}
-	state, err := p.resolveRouteTarget(reqCtx, target)
-	if err != nil {
-		return nil, err
-	}
 	var rtb EC2RouteTable
 	if unmarshalErr := json.Unmarshal(data, &rtb); unmarshalErr != nil {
 		return nil, fmt.Errorf("ec2 replaceRoute unmarshal: %w", unmarshalErr)
+	}
+	state, err := p.resolveRouteTarget(reqCtx, rtb, target)
+	if err != nil {
+		return nil, err
 	}
 	found := false
 	for i := range rtb.Routes {

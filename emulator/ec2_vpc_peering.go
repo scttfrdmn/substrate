@@ -4,9 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"encoding/xml"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 )
@@ -19,13 +21,19 @@ import (
 // pcx:{accepter account}/{accepter Region}/{id}, one record when the two coincide. The two records
 // are identical but for their tags — "Any tags that you create for your VPC peering connection are
 // only applied in the account or Region in which you create them" (VPC Peering Guide, "VPC peering
-// limitations") — and every state change rewrites both through [EC2Plugin.writeVpcPeering], each
-// keeping its own tags. A connection that fails when it is requested is written to the requester's
-// side alone: the guide's lifecycle shows a failed connection only "to the requester".
+// limitations") — and every state change rewrites both through [EC2Plugin.commitVpcPeering], each
+// keeping its own tags, as one change: a write that fails part way restores the copies it already
+// wrote. A connection that fails when it is requested is written to the requester's side alone:
+// the guide's lifecycle shows a failed connection only "to the requester".
 //
 // Every read-check-write of a connection runs under [EC2Plugin.sgMu], as route tables' do, so an
 // accept cannot interleave with a delete, a route to a connection is decided against a settled
-// record, and a tag write naming one takes the same lock ([ec2TagWriteTakesSGMu]).
+// record, and a tag write naming one takes the same lock ([ec2TagWriteTakesSGMu]). The writes, and
+// the restart of a seed's countdown that goes with an accept or a delete, also hold
+// [EC2Plugin.seedMu], taken after sgMu and innermost of EC2's locks, and
+// DescribeVpcPeeringConnections reads each copy and its countdown under seedMu
+// ([EC2Plugin.observeVpcPeering]), so an observation sees a record and its countdown from the same
+// side of an accept or a delete.
 //
 // # Lifecycle
 //
@@ -43,7 +51,8 @@ import (
 //     did not exist: failed for 2 hours, to the requester only; expired for 2 days, to both;
 //     rejected for 2 days to the requester and 2 hours to the accepter; deleted for 2 hours to the
 //     party that deleted it and 2 days to the other. A connection within one account keeps a
-//     rejected or deleted connection visible for 2 hours.
+//     rejected or deleted connection visible for 2 hours. A seeded failure stays visible to the
+//     requester while the seed governs it ([EC2VpcPeeringConnection.visibleTo]).
 
 // ec2VpcPeeringResourceType is the connection's TagSpecification and ARN resource type.
 const ec2VpcPeeringResourceType = "vpc-peering-connection"
@@ -221,26 +230,84 @@ func (p *EC2Plugin) loadVpcPeering(ctx context.Context, key string) (EC2VpcPeeri
 	return pcx, true, nil
 }
 
-// writeVpcPeering writes pcx to every copy. The copy at own takes pcx's tags, which the caller
-// read from that copy or set on a create; every other copy keeps the tags it holds.
-func (p *EC2Plugin) writeVpcPeering(ctx context.Context, pcx EC2VpcPeeringConnection, own string) error {
-	for _, key := range pcx.keys() {
+// writeOrder returns [EC2VpcPeeringConnection.keys] with own last.
+func (c EC2VpcPeeringConnection) writeOrder(own string) []string {
+	keys := c.keys()
+	for i, key := range keys {
+		if key == own && i != len(keys)-1 {
+			keys[i], keys[len(keys)-1] = keys[len(keys)-1], keys[i]
+		}
+	}
+	return keys
+}
+
+// ec2VpcPeeringPrior is what one copy held before [EC2Plugin.commitVpcPeering] wrote it: nil for
+// a copy that did not exist.
+type ec2VpcPeeringPrior struct {
+	key  string
+	data []byte
+}
+
+// commitVpcPeering writes pcx to every copy and, when restart, restarts a seed's countdown, as one
+// change under [EC2Plugin.seedMu].
+//
+// The copy at own takes pcx's tags, which the caller read from that copy or set on a create; every
+// other copy keeps the tags it holds. The other copies are written first and own last, so the copy
+// the caller acts through is the last to change. A failure part way restores every copy already
+// written to what it held — a copy that did not exist is deleted again — so the two sides never
+// disagree, and a retry finds the connection as the failed request did: a create retried after a
+// failed write is not VpcPeeringConnectionAlreadyExists, and an accept retried is still
+// pending-acceptance to both sides.
+func (p *EC2Plugin) commitVpcPeering(ctx context.Context, pcx EC2VpcPeeringConnection, own string, restart bool) error {
+	p.seedMu.Lock()
+	defer p.seedMu.Unlock()
+	var written []ec2VpcPeeringPrior
+	for _, key := range pcx.writeOrder(own) {
+		prior, err := p.state.Get(ctx, ec2Namespace, key)
+		if err != nil {
+			return p.rollbackVpcPeering(ctx, written, fmt.Errorf("get %s: %w", key, err))
+		}
 		rec := pcx
 		if key != own {
-			existing, found, err := p.loadVpcPeering(ctx, key)
-			if err != nil {
-				return err
-			}
 			rec.Tags = nil
-			if found {
+			if prior != nil {
+				var existing EC2VpcPeeringConnection
+				if err := json.Unmarshal(prior, &existing); err != nil {
+					return p.rollbackVpcPeering(ctx, written, fmt.Errorf("unmarshal %s: %w", key, err))
+				}
 				rec.Tags = existing.Tags
 			}
 		}
 		if err := p.putEC2Record(ctx, key, rec); err != nil {
-			return err
+			return p.rollbackVpcPeering(ctx, written, err)
+		}
+		written = append(written, ec2VpcPeeringPrior{key: key, data: prior})
+	}
+	if restart {
+		if err := ec2VpcPeeringProgressions.reset(ctx, p.state, pcx.VpcPeeringConnectionID); err != nil {
+			return p.rollbackVpcPeering(ctx, written, err)
 		}
 	}
 	return nil
+}
+
+// rollbackVpcPeering restores the copies [EC2Plugin.commitVpcPeering] wrote, latest first, and
+// returns cause joined with any restore that failed.
+func (p *EC2Plugin) rollbackVpcPeering(ctx context.Context, written []ec2VpcPeeringPrior, cause error) error {
+	errs := []error{cause}
+	for i := len(written) - 1; i >= 0; i-- {
+		w := written[i]
+		var err error
+		if w.data == nil {
+			err = p.state.Delete(ctx, ec2Namespace, w.key)
+		} else {
+			err = p.state.Put(ctx, ec2Namespace, w.key, w.data)
+		}
+		if err != nil {
+			errs = append(errs, fmt.Errorf("restore %s: %w", w.key, err))
+		}
+	}
+	return errors.Join(errs...)
 }
 
 // ec2VpcPeeringObservation is what one observation of a connection reports.
@@ -316,6 +383,13 @@ func (c EC2VpcPeeringConnection) statusMessage(code string, seed *ec2VpcPeeringP
 
 // visibleTo reports whether an account still sees a connection that reports code; see the file
 // comment's lifecycle.
+//
+// A failure is visible to the requester alone. One the create settled is visible for 2 hours from
+// the request. A seeded failure — a record the operations left live, which a seed reports failed —
+// is visible to the requester for as long as the seed governs it: the record holds no time the
+// failure began, and timing it from the request would hide a connection on the very observation
+// that first reports it failed, and every older request at once under a wildcard seed written
+// late. Clearing the seed restores the record's own state.
 func (c EC2VpcPeeringConnection) visibleTo(accountID, code string, now time.Time) bool {
 	var since time.Time
 	window := ec2VpcPeeringShortVisibility
@@ -323,6 +397,9 @@ func (c EC2VpcPeeringConnection) visibleTo(accountID, code string, now time.Time
 	case ec2PcxFailed:
 		if accountID != c.Requester.OwnerID {
 			return false
+		}
+		if c.Status != ec2PcxFailed {
+			return true
 		}
 		since = c.CreatedAt
 	case ec2PcxExpired:
@@ -353,14 +430,38 @@ func (p *EC2Plugin) peekVpcPeering(ctx context.Context, pcx EC2VpcPeeringConnect
 	return ec2VpcPeeringObserved(pcx, seed, seen, p.tc.Now().UTC()), nil
 }
 
-// observeVpcPeering reports what this DescribeVpcPeeringConnections observation sees, and spends
-// one observation, under [EC2Plugin.seedMu].
-func (p *EC2Plugin) observeVpcPeering(ctx context.Context, pcx EC2VpcPeeringConnection) (ec2VpcPeeringObservation, error) {
-	seed, seen, err := ec2VpcPeeringProgressions.observe(ctx, p.state, &p.seedMu, pcx.VpcPeeringConnectionID)
-	if err != nil {
-		return ec2VpcPeeringObservation{}, fmt.Errorf("ec2 observeVpcPeering: %w", err)
+// observeVpcPeering reads the copy at key for one DescribeVpcPeeringConnections observation and
+// reports what it observes, and whether the caller still sees it. A copy the caller sees spends
+// one observation; one it no longer sees spends none, so a describe never advances the countdown
+// of a connection it does not return.
+//
+// The copy and its countdown are read under [EC2Plugin.seedMu], which every write of a copy holds
+// ([EC2Plugin.commitVpcPeering]), so the observation is of a record and a countdown from the same
+// side of an accept or a delete: a describe that read the copy before an accept cannot spend the
+// countdown the accept restarted. A copy that no longer exists is not visible.
+func (p *EC2Plugin) observeVpcPeering(ctx context.Context, reqCtx *RequestContext, key string) (pcx EC2VpcPeeringConnection, obs ec2VpcPeeringObservation, visible bool, err error) {
+	p.seedMu.Lock()
+	defer p.seedMu.Unlock()
+	pcx, found, err := p.loadVpcPeering(ctx, key)
+	if err != nil || !found {
+		return pcx, obs, false, err
 	}
-	return ec2VpcPeeringObserved(pcx, seed, seen, p.tc.Now().UTC()), nil
+	seed, seen, err := ec2VpcPeeringProgressions.peek(ctx, p.state, pcx.VpcPeeringConnectionID)
+	if err != nil {
+		return pcx, obs, false, fmt.Errorf("ec2 observeVpcPeering: %w", err)
+	}
+	now := p.tc.Now().UTC()
+	obs = ec2VpcPeeringObserved(pcx, seed, seen, now)
+	if !pcx.visibleTo(reqCtx.AccountID, obs.Code, now) {
+		return pcx, obs, false, nil
+	}
+	// Advanced only while it can still change an answer, per [progression].
+	if seed != nil && seen < seed.PendingObservations {
+		if err := ec2VpcPeeringProgressions.advance(ctx, p.state, pcx.VpcPeeringConnectionID, seen); err != nil {
+			return pcx, obs, false, fmt.Errorf("ec2 observeVpcPeering: %w", err)
+		}
+	}
+	return pcx, obs, true, nil
 }
 
 // callerVpcPeering reads the caller's copy of the connection id names, for an operation that acts
@@ -577,7 +678,7 @@ func (p *EC2Plugin) createVpcPeeringConnection(reqCtx *RequestContext, req *AWSR
 		pcx.Status = ec2PcxFailed
 		pcx.FailureMessage = ec2VpcPeeringFailedMessage
 	}
-	if err := p.writeVpcPeering(ctx, pcx, pcx.requesterKey()); err != nil {
+	if err := p.commitVpcPeering(ctx, pcx, pcx.requesterKey(), false); err != nil {
 		return nil, fmt.Errorf("ec2 createVpcPeeringConnection: %w", err)
 	}
 	obs, err := p.peekVpcPeering(ctx, pcx)
@@ -669,10 +770,7 @@ func (p *EC2Plugin) acceptVpcPeeringConnection(reqCtx *RequestContext, req *AWSR
 		pcx.Accepter.Options.AllowMultipathResilience = true
 		pcx.Accepter.Options.MultipathResilienceMode = pcx.Requester.Options.MultipathResilienceMode
 	}
-	if err := p.writeVpcPeering(ctx, pcx, key); err != nil {
-		return nil, fmt.Errorf("ec2 acceptVpcPeeringConnection: %w", err)
-	}
-	if err := ec2VpcPeeringProgressions.reset(ctx, p.state, id); err != nil {
+	if err := p.commitVpcPeering(ctx, pcx, key, true); err != nil {
 		return nil, fmt.Errorf("ec2 acceptVpcPeeringConnection: %w", err)
 	}
 	if obs, err = p.peekVpcPeering(ctx, pcx); err != nil {
@@ -710,7 +808,7 @@ func (p *EC2Plugin) rejectVpcPeeringConnection(reqCtx *RequestContext, req *AWSR
 	pcx.Status = ec2PcxRejected
 	pcx.StatusChangedAt = p.tc.Now().UTC()
 	pcx.StatusChangedBy = reqCtx.AccountID
-	if err := p.writeVpcPeering(ctx, pcx, key); err != nil {
+	if err := p.commitVpcPeering(ctx, pcx, key, false); err != nil {
 		return nil, fmt.Errorf("ec2 rejectVpcPeeringConnection: %w", err)
 	}
 	return ec2VpcPeeringReturn("RejectVpcPeeringConnectionResponse")
@@ -752,19 +850,13 @@ func (p *EC2Plugin) deleteVpcPeeringConnection(reqCtx *RequestContext, req *AWSR
 	return ec2VpcPeeringReturn("DeleteVpcPeeringConnectionResponse")
 }
 
-// markVpcPeeringDeleted settles pcx deleted by the caller, writes both copies and restarts a
-// seed's countdown.
+// markVpcPeeringDeleted settles pcx deleted by the caller, writing both copies and restarting a
+// seed's countdown as one change ([EC2Plugin.commitVpcPeering]).
 func (p *EC2Plugin) markVpcPeeringDeleted(ctx context.Context, reqCtx *RequestContext, pcx EC2VpcPeeringConnection, key string) error {
 	pcx.Status = ec2PcxDeleted
 	pcx.StatusChangedAt = p.tc.Now().UTC()
 	pcx.StatusChangedBy = reqCtx.AccountID
-	if err := p.writeVpcPeering(ctx, pcx, key); err != nil {
-		return err
-	}
-	if err := ec2VpcPeeringProgressions.reset(ctx, p.state, pcx.VpcPeeringConnectionID); err != nil {
-		return fmt.Errorf("reset %s: %w", pcx.VpcPeeringConnectionID, err)
-	}
-	return nil
+	return p.commitVpcPeering(ctx, pcx, key, true)
 }
 
 // ec2VpcPeeringReturn answers an operation whose response is `<return>true</return>`.
@@ -825,8 +917,10 @@ func ec2PeeringConnectionOptionsFor(opts EC2VpcPeeringOptions, set []string) *ec
 //
 // Allowing DNS resolution needs DNS hostnames on both VPCs, the client-error table's
 // InvalidVpcPeeringConnectionState.DnsHostnamesDisabled: "To enable DNS hostname resolution for the
-// VPC peering connection, DNS hostname support must be enabled for the VPCs." A VPC that no longer
-// exists is not consulted.
+// VPC peering connection, DNS hostname support must be enabled for the VPCs." The check is of a
+// request that sets AllowDnsResolutionFromRemoteVpc true, which is what that gloss covers, so a side
+// can always turn DNS resolution off, and a request changing only another member is not refused
+// for a resolution the connection already allows. A VPC that no longer exists is not consulted.
 func (p *EC2Plugin) modifyVpcPeeringConnectionOptions(reqCtx *RequestContext, req *AWSRequest) (*AWSResponse, error) {
 	id := req.Params["VpcPeeringConnectionId"]
 	if id == "" {
@@ -857,6 +951,7 @@ func (p *EC2Plugin) modifyVpcPeeringConnectionOptions(reqCtx *RequestContext, re
 		{name: "accepter", prefix: "AccepterPeeringConnectionOptions", side: &pcx.Accepter, allowed: pcx.callerIsAccepter(reqCtx)},
 		{name: "requester", prefix: "RequesterPeeringConnectionOptions", side: &pcx.Requester, allowed: pcx.callerIsRequester(reqCtx)},
 	}
+	allowsDNS := false
 	for _, c := range changes {
 		set, awsErr := ec2VpcPeeringOptionsFromParams(req.Params, c.prefix, ec2VpcPeeringModifyOptionMembers(), &c.side.Options)
 		if awsErr != nil {
@@ -870,13 +965,14 @@ func (p *EC2Plugin) modifyVpcPeeringConnectionOptions(reqCtx *RequestContext, re
 			}
 		}
 		c.set = set
+		allowsDNS = allowsDNS || (slices.Contains(set, "AllowDnsResolutionFromRemoteVpc") && c.side.Options.AllowDNSResolutionFromRemoteVpc)
 	}
-	if pcx.Accepter.Options.AllowDNSResolutionFromRemoteVpc || pcx.Requester.Options.AllowDNSResolutionFromRemoteVpc {
+	if allowsDNS {
 		if awsErr := p.checkVpcPeeringDNSHostnames(ctx, pcx); awsErr != nil {
 			return nil, awsErr
 		}
 	}
-	if err := p.writeVpcPeering(ctx, pcx, key); err != nil {
+	if err := p.commitVpcPeering(ctx, pcx, key, false); err != nil {
 		return nil, fmt.Errorf("ec2 modifyVpcPeeringConnectionOptions: %w", err)
 	}
 	type response struct {
@@ -980,9 +1076,11 @@ func ec2VpcPeeringMatchesFilters(pcx EC2VpcPeeringConnection, obs ec2VpcPeeringO
 //
 // VpcPeeringConnectionId.N resolves each ID through [ec2VpcPeeringConnectionIDKind]; MaxResults is
 // the published 5–1000 with NextToken, and the page states no rule against combining it with IDs.
-// Each connection is observed — a seeded countdown advanced — before the filters run, for the
-// reason [EC2Plugin.describeNatGateways] records, and one the caller no longer sees is left out as
-// if it did not exist, so naming it is NotFound.
+// A connection the ID list leaves out is not observed, and one the caller no longer sees is left
+// out as if it did not exist — naming it is NotFound — and not observed either, so polling one
+// connection never spends another's seeded countdown. Every other connection is observed, its
+// countdown advanced, before the filters run, for the reason [EC2Plugin.describeNatGateways]
+// records ([EC2Plugin.observeVpcPeering]).
 func (p *EC2Plugin) describeVpcPeeringConnections(reqCtx *RequestContext, req *AWSRequest) (*AWSResponse, error) {
 	maxResults, awsErr := ec2MaxResults(req.Params, ec2MinPublishedMaxResults, ec2MaxPublishedMaxResults1000)
 	if awsErr != nil {
@@ -1001,30 +1099,25 @@ func (p *EC2Plugin) describeVpcPeeringConnections(reqCtx *RequestContext, req *A
 	}
 	filters := extractEC2Filters(req.Params)
 	ctx := context.Background()
-	now := p.tc.Now().UTC()
+	keys, err := p.state.List(ctx, ec2Namespace, ec2StatePrefix("pcx", reqCtx.AccountID, reqCtx.Region))
+	if err != nil {
+		return nil, fmt.Errorf("ec2 describeVpcPeeringConnections: %w", err)
+	}
 	var items []ec2VpcPeeringConnectionXML
-	var visitErr error
-	err := ec2ScanRecords(ctx, p.state, ec2StatePrefix("pcx", reqCtx.AccountID, reqCtx.Region), func(_ string, pcx EC2VpcPeeringConnection) {
-		if visitErr != nil {
-			return
+	for _, key := range keys {
+		if !ids.wants(ec2StateKeyTail(key)) {
+			continue
 		}
-		obs, obsErr := p.observeVpcPeering(ctx, pcx)
+		pcx, obs, visible, obsErr := p.observeVpcPeering(ctx, reqCtx, key)
 		if obsErr != nil {
-			visitErr = obsErr
-			return
+			return nil, fmt.Errorf("ec2 describeVpcPeeringConnections: %w", obsErr)
 		}
-		if !pcx.visibleTo(reqCtx.AccountID, obs.Code, now) || !ids.match(pcx.VpcPeeringConnectionID) {
-			return
+		if !visible || !ids.match(pcx.VpcPeeringConnectionID) {
+			continue
 		}
 		if ec2VpcPeeringMatchesFilters(pcx, obs, filters) {
 			items = append(items, ec2VpcPeeringItem(reqCtx, pcx, obs))
 		}
-	})
-	if err != nil {
-		return nil, fmt.Errorf("ec2 describeVpcPeeringConnections: %w", err)
-	}
-	if visitErr != nil {
-		return nil, visitErr
 	}
 	if err := ids.unresolved(); err != nil {
 		return nil, err
@@ -1156,23 +1249,79 @@ func ec2VpcPeeringVpcInfo(side EC2VpcPeeringSide, withCIDR, withOptions bool) ec
 
 // --- Routes and VPC deletes ---
 
-// vpcPeeringRouteState resolves a route's VpcPeeringConnectionId for [EC2Plugin.resolveRouteTarget]:
-// a connection the caller has no copy of, or no longer sees, is
+// vpcPeeringRouteState resolves a route's VpcPeeringConnectionId for [EC2Plugin.resolveRouteTarget],
+// for a route written to rtb.
+//
+// A connection the caller has no copy of, or no longer sees, is
 // InvalidVpcPeeringConnectionID.NotFound, and a malformed ID InvalidVpcPeeringConnectionId.Malformed,
-// as a NAT gateway's or an instance's are. A route to a connection that is requested, pending,
-// provisioning or active is active, and to one that is finished — deleting, deleted, rejected,
-// failed or expired — blackhole, API_Route's state for a target that "isn't available". Deciding a
-// pending connection's route active is substrate's reading: the route's state is fixed when it is
-// written, and a pending connection is one its accept will make available.
-func (p *EC2Plugin) vpcPeeringRouteState(reqCtx *RequestContext, id string) (string, error) {
-	_, obs, _, err := p.callerVpcPeering(context.Background(), reqCtx, id)
+// as a NAT gateway's or an instance's are. A connection whose caller's side is not rtb's VPC is
+// InvalidParameterValue, with EC2's observed wording, "route table rtb-73011816 and network gateway
+// pcx-e0f00089 belong to different networks" (hashicorp/terraform#2185); the caller's side of a
+// connection within one account and Region is either VPC. The state is
+// [ec2VpcPeeringRouteStateFor]'s.
+func (p *EC2Plugin) vpcPeeringRouteState(reqCtx *RequestContext, rtb EC2RouteTable, id string) (string, error) {
+	pcx, obs, _, err := p.callerVpcPeering(context.Background(), reqCtx, id)
 	if err != nil {
 		return "", err
 	}
-	if ec2VpcPeeringLive(obs.Code) {
-		return ec2RouteActive, nil
+	joins := (pcx.callerIsRequester(reqCtx) && pcx.Requester.VpcID == rtb.VPCID) ||
+		(pcx.callerIsAccepter(reqCtx) && pcx.Accepter.VpcID == rtb.VPCID)
+	if !joins {
+		return "", &AWSError{
+			Code:       "InvalidParameterValue",
+			Message:    "route table " + rtb.RouteTableID + " and network gateway " + id + " belong to different networks",
+			HTTPStatus: http.StatusBadRequest,
+		}
 	}
-	return ec2RouteBlackhole, nil
+	return ec2VpcPeeringRouteStateFor(obs.Code), nil
+}
+
+// ec2VpcPeeringRouteStateFor returns the state of a route to a connection reporting code: active
+// while the connection is active, and blackhole, API_Route's state for a target that "isn't
+// available", otherwise. "You can add a route for a VPC peering connection that's in the
+// pending-acceptance state. However, the route has a state of blackhole, and has no effect until
+// the VPC peering connection is in the active state" (VPC Peering Guide, "Update your route tables
+// for a VPC peering connection"), so a route to a requested, pending or provisioning connection is
+// blackhole, as is one to a finished connection.
+func ec2VpcPeeringRouteStateFor(code string) string {
+	if code == ec2PcxActive {
+		return ec2RouteActive
+	}
+	return ec2RouteBlackhole
+}
+
+// refreshVpcPeeringRouteStates sets each of rtb's routes to a VPC peering connection to the state
+// [ec2VpcPeeringRouteStateFor] gives for what the connection observes now, spending no observation.
+// A connection the caller no longer sees leaves its route blackhole.
+//
+// A route to a peering connection is the one route whose state is decided when it is read rather
+// than when it is written: the guide's pending route "has no effect until the VPC peering
+// connection is in the active state", so the route turns active with the accept, and blackhole
+// again with a delete, a rejection or an expiry, without a write to the route table. A route to
+// any other target keeps the state it was written with (#1552). rtb is one of the caller's.
+func (p *EC2Plugin) refreshVpcPeeringRouteStates(ctx context.Context, reqCtx *RequestContext, rtb *EC2RouteTable) error {
+	for i := range rtb.Routes {
+		id := rtb.Routes[i].VpcPeeringConnectionID
+		if id == "" {
+			continue
+		}
+		pcx, found, err := p.loadVpcPeering(ctx, ec2VpcPeeringKey(reqCtx.AccountID, reqCtx.Region, id))
+		if err != nil {
+			return fmt.Errorf("ec2 route to %s: %w", id, err)
+		}
+		state := ec2RouteBlackhole
+		if found {
+			obs, err := p.peekVpcPeering(ctx, pcx)
+			if err != nil {
+				return fmt.Errorf("ec2 route to %s: %w", id, err)
+			}
+			if pcx.visibleTo(reqCtx.AccountID, obs.Code, p.tc.Now().UTC()) {
+				state = ec2VpcPeeringRouteStateFor(obs.Code)
+			}
+		}
+		rtb.Routes[i].State = state
+	}
+	return nil
 }
 
 // vpcPeeringHoldsVPC reports whether a connection holds vpcID against DeleteVpc: "You cannot delete
@@ -1192,8 +1341,10 @@ func (p *EC2Plugin) vpcPeeringHoldsVPC(ctx context.Context, reqCtx *RequestConte
 // guide's "Deleting a VPC ... that's part of an active VPC peering connection also deletes the VPC
 // peering connection", and "If you have requested a VPC peering connection with a VPC in another
 // account, and you delete your VPC before the other party has accepted the request, the VPC peering
-// connection is also deleted." The caller holds sgMu and has already found the VPC free of a
-// request [EC2Plugin.vpcPeeringHoldsVPC] refuses on.
+// connection is also deleted." The caller holds sgMu, has already found the VPC free of a request
+// [EC2Plugin.vpcPeeringHoldsVPC] refuses on, and has deleted the VPC's own records: the connections
+// are marked last, so a DeleteVpc that fails before then leaves the VPC and its connections as they
+// were.
 func (p *EC2Plugin) deleteVPCPeeringConnections(ctx context.Context, reqCtx *RequestContext, vpcID string) error {
 	type doomed struct {
 		key string
@@ -1239,6 +1390,22 @@ func (p *EC2Plugin) scanCallerVpcPeerings(ctx context.Context, reqCtx *RequestCo
 	return visitErr
 }
 
+// vpcPeeringTagsHidden reports whether DescribeTags leaves out the copy data holds: one the
+// caller no longer sees, as DescribeVpcPeeringConnections leaves it out. A copy that cannot be
+// decoded, or whose seed cannot be read, is left out, as [EC2Plugin.scanTags] skips any record it
+// cannot read.
+func (p *EC2Plugin) vpcPeeringTagsHidden(ctx context.Context, reqCtx *RequestContext, data []byte) bool {
+	var pcx EC2VpcPeeringConnection
+	if json.Unmarshal(data, &pcx) != nil {
+		return true
+	}
+	obs, err := p.peekVpcPeering(ctx, pcx)
+	if err != nil {
+		return true
+	}
+	return !pcx.visibleTo(reqCtx.AccountID, obs.Code, p.tc.Now().UTC())
+}
+
 // --- Seeds ---
 
 // ec2VpcPeeringCtrlNamespace is the state namespace of the VPC peering progression's seeds, the
@@ -1255,9 +1422,10 @@ const ec2VpcPeeringCtrlNamespace = "ec2-pcx-ctrl"
 // initiating-request) and then FinalState (default the state its create settled); an accept
 // restarts the countdown, which then reports provisioning before active, and a delete restarts
 // it again, reporting deleting before deleted. FinalState failed is the seedable failure, with
-// StatusMessage (default [ec2VpcPeeringFailedMessage]). A seed governs what an observation
-// reports and never rewrites the record, and the operations decide from the same observation, so
-// a request still initiating cannot yet be accepted.
+// StatusMessage (default [ec2VpcPeeringFailedMessage]), visible to the requester while the seed
+// governs it. A seed governs what an observation reports and never rewrites the record, and the
+// operations decide from the same observation, so a request still initiating cannot yet be
+// accepted.
 type ec2VpcPeeringProgression struct {
 	// VpcPeeringConnectionID is the connection the seed applies to, or "*" for any.
 	VpcPeeringConnectionID string `json:"vpcPeeringConnectionId"`

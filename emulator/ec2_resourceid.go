@@ -224,6 +224,18 @@ func (f *ec2IDFilter) match(id string) bool {
 	return true
 }
 
+// wants reports whether id is one the request names, without recording that it resolved. With
+// no explicit IDs requested, every resource is wanted. A describe that has more to decide before
+// a resource counts as found — whether the caller still sees it — asks wants first and calls
+// match once it has.
+func (f *ec2IDFilter) wants(id string) bool {
+	if len(f.want) == 0 {
+		return true
+	}
+	_, ok := f.want[id]
+	return ok
+}
+
 // matchOrNamed is [ec2IDFilter.match] for a describe whose resources a caller can also name
 // by a non-ID selector: it takes that selector's requested list and this resource's value for
 // it, and reports whether the resource belongs in the response.

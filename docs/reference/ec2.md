@@ -1450,12 +1450,22 @@ A target substrate does not store is recorded as sent. A target that does not ex
 with its NotFound code. A target that exists but cannot carry traffic is stored `blackhole`, which
 is how `API_Route` defines the state — a target that "isn't available (for example, the specified
 gateway isn't attached to the VPC, or the specified NAT instance has been terminated)": a NAT
-gateway that is `deleted` or `failed`, an instance that is `shutting-down` or `terminated`, or a
-VPC peering connection that is `deleting`, `deleted`, `rejected`, `failed` or `expired`. A route to
-a connection still `pending-acceptance` is `active`, substrate's reading: the state is fixed when the
-route is written, and the accept makes the connection available. Every other route is `active`. The state is decided when the route is written, by `CreateRoute` or
+gateway that is `deleted` or `failed`, or an instance that is `shutting-down` or `terminated`.
+Every other route is `active`. The state is decided when the route is written, by `CreateRoute` or
 `ReplaceRoute`; a route is not moved to `blackhole` when its target is later deleted
 ([#1552](https://github.com/scttfrdmn/substrate/issues/1552)).
+
+A route to a VPC peering connection is the exception: its state is decided each time
+`DescribeRouteTables` reads it, and `route.state` selects on the same value. It is `active` while
+the connection is `active` and `blackhole` otherwise — "You can add a route for a VPC peering
+connection that's in the `pending-acceptance` state. However, the route has a state of `blackhole`,
+and has no effect until the VPC peering connection is in the `active` state" (VPC Peering Guide,
+"Update your route tables for a VPC peering connection"). So a route written while the request is
+pending turns `active` with the accept, and `blackhole` again with a delete, a rejection or an
+expiry, and stays `blackhole` once the connection is no longer visible. The connection must join
+the route table's VPC: one whose caller's side is another VPC is `InvalidParameterValue` / "route
+table rtb-… and network gateway pcx-… belong to different networks", EC2's observed wording
+(hashicorp/terraform#2185).
 
 The two composition rules both pages open with are enforced, in that order, after the route table
 resolves: "You must specify either a destination CIDR block or a prefix list ID" — none of
@@ -1567,6 +1577,8 @@ copy per side, and every state change writes both.
 the account or Region in which you create them" (VPC Peering Guide, VPC peering limitations). The
 create's `TagSpecification.N` tags the requester's copy, and `CreateTags`, `DeleteTags` and
 `DescribeTags` act on the caller's copy, under the resource type `vpc-peering-connection`.
+`DescribeTags` stops listing a connection's tags when `DescribeVpcPeeringConnections` stops listing
+the connection.
 
 **Lifecycle.** A request is born `pending-acceptance` and "expires after 7 days"
 (`API_CreateVpcPeeringConnection`): `expirationTime` is the simulated clock at the create plus seven
@@ -1590,7 +1602,8 @@ and left out of `DescribeVpcPeeringConnections`. From the VPC Peering Guide's li
 connection is visible to the requester only, for 2 hours; an `expired` one to both for 2 days; a
 `rejected` one for 2 days to the requester and 2 hours to the accepter; a `deleted` one for 2 hours
 to the party that deleted it and 2 days to the other. Within one account a rejected or deleted
-connection is visible for 2 hours. A connection still live between two VPCs, either way round, makes
+connection is visible for 2 hours. A [seeded](#seeding-a-vpc-peering-progression) failure is
+visible to the requester for as long as the seed governs it. A connection still live between two VPCs, either way round, makes
 a second request between them `VpcPeeringConnectionAlreadyExists` / "A VPC peering connection
 between the VPCs already exists.", the client-error table's gloss.
 
@@ -1616,20 +1629,27 @@ incorrect VPC-ID, Account ID, or overlapping CIDR range". "Provisioning", "Delet
 
 **Options.** `ModifyVpcPeeringConnectionOptions` sets `AllowDnsResolutionFromRemoteVpc`, the two
 deprecated ClassicLink members and the multipath members, keeping any member the request leaves
-out, and answers with the members it set. Allowing DNS resolution needs DNS hostnames enabled on
-both VPCs, `InvalidVpcPeeringConnectionState.DnsHostnamesDisabled` otherwise. `AllowMultipathResilience`
+out, and answers with the members it set. A request setting `AllowDnsResolutionFromRemoteVpc` to
+`true` needs DNS hostnames enabled on both VPCs, `InvalidVpcPeeringConnectionState.DnsHostnamesDisabled`
+otherwise; turning it off, or changing another member, is not checked. `AllowMultipathResilience`
 with no mode takes the published default, `always-on`; a mode without `AllowMultipathResilience`
 true, or any other mode, is `InvalidParameterValue`, with substrate's own messages. Accepting a
 request whose requester allows multipath resilience allows it for the accepter too.
 
-**Routes and DeleteVpc.** A route naming a connection resolves it in the caller's scope; see
-[Route targets](#route-targets). A pending request from another account holds the accepter's VPC
-against `DeleteVpc`, and a VPC's other live connections are deleted with it; see
+**Routes and DeleteVpc.** A route naming a connection resolves it in the caller's scope, and is
+`blackhole` until the connection is `active`; see [Route targets](#route-targets). A pending request
+from another account holds the accepter's VPC against `DeleteVpc`, and a VPC's other live
+connections are deleted with it, after the VPC's own records; see
 [A VPC's dependents](#a-vpc-s-dependents).
+
+**A write is all or nothing.** Every state change writes both copies, the caller's last; a store
+failure part way restores the copy already written, so the two sides never disagree and a retry
+finds the connection as the failed request did.
 
 **Compatibility.** The six operations were not routed before, so a request naming them was refused
 as unsupported. A route naming a `pcx-` connection that does not exist was stored, and is now
-`InvalidVpcPeeringConnectionID.NotFound`.
+`InvalidVpcPeeringConnectionID.NotFound`; a stored route to a `pcx-` that is not an `active`
+connection now reports `blackhole`.
 
 ## Security groups on an instance
 
@@ -5139,11 +5159,12 @@ curl -X DELETE http://localhost:4566/v1/ec2/vpc-peering-connection-state
 - **The accept and the delete restart the countdown**, which then reports `provisioning` before
   `active` and `deleting` before `deleted`.
 - **What counts as an observation** is a `DescribeVpcPeeringConnections` that includes the
-  connection, taken before the filters run. Every other operation decides from the same state
+  connection, taken before the filters run. A connection the request's ID list leaves out, or that
+  the caller no longer sees, spends none. Every other operation decides from the same state
   without spending one, so a request still `initiating-request` cannot yet be accepted, and a
   connection still `provisioning` cannot have its options modified.
-- **A seed never rewrites the record.** The failure it reports is an observation; clearing the seed
-  restores the state the operations settled.
+- **A seed never rewrites the record.** The failure it reports is an observation, visible to the
+  requester while the seed governs it; clearing the seed restores the state the operations settled.
 
 ## Seeding an instance-state progression
 
