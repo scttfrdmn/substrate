@@ -426,15 +426,12 @@ func openSearchDataAction(req *AWSRequest, domainPrefix, operation string) strin
 }
 
 // openSearchServerlessRequest reports whether req is addressed to an OpenSearch Serverless
-// collection: its host is a collection endpoint, `{id}.{region}.aoss.amazonaws.com`, or it
-// is signed for the aoss service, which is how a client configured with a base endpoint
-// says the same thing. A SigV4 credential scope is `<key>/<date>/<region>/<service>/aws4_request`,
-// so the service is the segment before the terminator.
+// collection, `{id}.{region}.aoss.amazonaws.com`. It reads the Host header with
+// [openSearchDomainFromHost], the function the handler picks the request's store with, so
+// the action decided is the one for the store the request reaches; the signing name does not
+// choose it, because a caller could sign for either service at either endpoint.
 func openSearchServerlessRequest(req *AWSRequest) bool {
-	if strings.HasPrefix(openSearchDomainFromHost(req.Headers["Host"]), openSearchServerlessPrefix+".") {
-		return true
-	}
-	return strings.Contains(req.Headers["Authorization"], "/"+openSearchServerlessPrefix+"/aws4_request")
+	return strings.HasPrefix(openSearchDomainFromHost(req.Headers["Host"]), openSearchServerlessPrefix+".")
 }
 
 // dynamoDBPartiQLActions are the four actions a PartiQL statement can require, in the order
@@ -465,12 +462,11 @@ func dynamoDBStatementAction(stmt string) (string, bool) {
 }
 
 // dynamoDBExecuteStatementActions returns the action ExecuteStatement's statement requires.
-// A body or a statement that cannot be read requires every PartiQL action, so a request
-// substrate cannot classify is decided against each of them rather than against none.
+// The body is decoded into the handler's own request type, so the statement read is the one
+// executed. A body or a statement that cannot be read requires every PartiQL action, so a
+// request substrate cannot classify is decided against each of them rather than against none.
 func dynamoDBExecuteStatementActions(req *AWSRequest) []string {
-	var in struct {
-		Statement string `json:"Statement"`
-	}
+	var in dynamoDBExecuteStatementInput
 	if err := json.Unmarshal(req.Body, &in); err != nil {
 		return dynamoDBPartiQLActions
 	}
@@ -481,14 +477,11 @@ func dynamoDBExecuteStatementActions(req *AWSRequest) []string {
 }
 
 // dynamoDBBatchExecuteStatementActions returns the actions BatchExecuteStatement's
-// statements require, each once, in the order the statements first need them. One statement
-// that cannot be read requires every PartiQL action, as in [dynamoDBExecuteStatementActions].
+// statements require, each once, in the order the statements first need them, read from the
+// handler's own request type. One statement that cannot be read requires every PartiQL
+// action, as in [dynamoDBExecuteStatementActions].
 func dynamoDBBatchExecuteStatementActions(req *AWSRequest) []string {
-	var in struct {
-		Statements []struct {
-			Statement string `json:"Statement"`
-		} `json:"Statements"`
-	}
+	var in dynamoDBBatchExecuteStatementInput
 	if err := json.Unmarshal(req.Body, &in); err != nil || len(in.Statements) == 0 {
 		return dynamoDBPartiQLActions
 	}
@@ -503,48 +496,43 @@ func dynamoDBBatchExecuteStatementActions(req *AWSRequest) []string {
 	return out
 }
 
-// dynamoDBTransactWriteItemActions maps each TransactWriteItems member to the action it
-// requires. "For the ConditionCheck action, you can use the dynamodb:ConditionCheckItem
-// permission in IAM policies", and Put, Update and Delete are governed by PutItem,
-// UpdateItem and DeleteItem (DynamoDB developer guide, "Using IAM with DynamoDB
-// transactions"). It is a list rather than a map so an item is read in a fixed order.
-var dynamoDBTransactWriteItemActions = []struct{ member, action string }{
-	{"Put", "PutItem"},
-	{"Update", "UpdateItem"},
-	{"Delete", "DeleteItem"},
-	{"ConditionCheck", "ConditionCheckItem"},
+// dynamoDBTransactWriteItemActions maps each TransactWriteItems member, as
+// [dynamoDBTransactWriteItem.kind] names it, to the action it requires. "For the
+// ConditionCheck action, you can use the dynamodb:ConditionCheckItem permission in IAM
+// policies", and Put, Update and Delete are governed by PutItem, UpdateItem and DeleteItem
+// (DynamoDB developer guide, "Using IAM with DynamoDB transactions").
+var dynamoDBTransactWriteItemActions = map[string]string{
+	"Put":            "PutItem",
+	"Update":         "UpdateItem",
+	"Delete":         "DeleteItem",
+	"ConditionCheck": "ConditionCheckItem",
 }
 
 // dynamoDBTransactWriteAllActions is every action a TransactWriteItems request can require,
-// in the order a request whose items cannot all be read is decided against them.
+// in the order a request whose items cannot be read is decided against them.
 var dynamoDBTransactWriteAllActions = []string{"PutItem", "UpdateItem", "DeleteItem", "ConditionCheckItem"}
 
 // dynamoDBTransactWriteActions returns the actions TransactWriteItems' items require, each
-// once, in the order the items first need them. A body that cannot be read, or an item that
-// names no member or more than one, requires all four.
+// once, in the order the items first need them.
+//
+// The body is decoded into the handler's own request type and each item's member is the one
+// [dynamoDBTransactWriteItem.kind] says the handler performs, so a member spelled in another
+// case, or a second member beside the first, is read here exactly as the handler reads it. An
+// entry naming no member is one the handler skips, and requires nothing. A body that cannot be
+// decoded, or one whose entries name no member at all, requires all four.
 func dynamoDBTransactWriteActions(req *AWSRequest) []string {
-	var in struct {
-		TransactItems []map[string]json.RawMessage `json:"TransactItems"`
-	}
-	if err := json.Unmarshal(req.Body, &in); err != nil || len(in.TransactItems) == 0 {
+	var in dynamoDBTransactWriteItemsInput
+	if err := json.Unmarshal(req.Body, &in); err != nil {
 		return dynamoDBTransactWriteAllActions
 	}
 	var out []string
 	for _, item := range in.TransactItems {
-		action := ""
-		for _, m := range dynamoDBTransactWriteItemActions {
-			if _, ok := item[m.member]; !ok {
-				continue
-			}
-			if action != "" {
-				return dynamoDBTransactWriteAllActions
-			}
-			action = m.action
+		if action, ok := dynamoDBTransactWriteItemActions[item.kind()]; ok {
+			out = appendUnique(out, action)
 		}
-		if action == "" {
-			return dynamoDBTransactWriteAllActions
-		}
-		out = appendUnique(out, action)
+	}
+	if len(out) == 0 {
+		return dynamoDBTransactWriteAllActions
 	}
 	return out
 }

@@ -351,8 +351,11 @@ there has nothing to be measured against.
 A request to a domain endpoint is authorized as the per-method action the Service
 Authorization Reference publishes for the data plane: `es:ESHttpGet`, `es:ESHttpHead`,
 `es:ESHttpPut`, `es:ESHttpPost`, `es:ESHttpDelete` or `es:ESHttpPatch`. A request to a
-Serverless collection endpoint, or one signed for `aoss` at a base endpoint, is authorized as
-`aoss:APIAccessAll` ("The `aoss:APIAccessAll` permission allows data plane access"). A policy
+Serverless collection endpoint is authorized as `aoss:APIAccessAll` ("The `aoss:APIAccessAll`
+permission allows data plane access"). The Host header decides which, because it is what
+chooses the store a request reaches (see [What a state key is scoped by](#what-a-state-key-is-scoped-by));
+the signing name does not, so a request to a base endpoint is a domain request whichever
+service it is signed for. A policy
 naming `opensearch:*` grants neither
 ([#1793](https://github.com/scttfrdmn/substrate/issues/1793)). The resource is `*` rather than the
 domain or collection, so a statement must grant the action on `*` to match

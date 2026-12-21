@@ -176,17 +176,28 @@ func TestIAMActions_VerbNamedServices(t *testing.T) {
 		requirePublished(t, published, got[0], "opensearch "+verb)
 	}
 
-	for _, req := range []*emulator.AWSRequest{
-		{Service: "opensearch", Operation: http.MethodGet, HTTPMethod: http.MethodGet,
-			Headers: map[string]string{"Host": "col1.us-east-1.aoss.amazonaws.com"}},
-		{Service: "opensearch", Operation: http.MethodPut, HTTPMethod: http.MethodPut,
-			Headers: map[string]string{"Host": "localhost:4566",
-				"Authorization": "AWS4-HMAC-SHA256 Credential=AKIAEXAMPLE/20261201/us-east-1/aoss/aws4_request, " +
-					"SignedHeaders=host, Signature=x"}},
+	// The Host header decides, because it is what the handler picks the request's store by: the
+	// signing name is the caller's to choose, and must not choose the action.
+	const signedForAOSS = "AWS4-HMAC-SHA256 Credential=AKIAEXAMPLE/20261201/us-east-1/aoss/aws4_request, " +
+		"SignedHeaders=host, Signature=x"
+	for _, tc := range []struct {
+		name, host, authorization, want string
+	}{
+		{"a collection endpoint", "col1.us-east-1.aoss.amazonaws.com", "", "aoss:APIAccessAll"},
+		{"a collection endpoint signed for es", "col1.us-east-1.aoss.amazonaws.com",
+			"AWS4-HMAC-SHA256 Credential=AKIAEXAMPLE/20261201/us-east-1/es/aws4_request, SignedHeaders=host, Signature=x",
+			"aoss:APIAccessAll"},
+		{"a base endpoint signed for aoss reaches the default domain", "localhost:4566", signedForAOSS, "es:ESHttpPut"},
+		{"a domain endpoint signed for aoss", "search-logs-abc123.us-east-1.es.amazonaws.com", signedForAOSS, "es:ESHttpPut"},
+		{"a domain endpoint whose scope has aoss appended", "search-logs-abc123.us-east-1.es.amazonaws.com",
+			"AWS4-HMAC-SHA256 Credential=AKIAEXAMPLE/20261201/us-east-1/es/aws4_request/aoss/aws4_request, " +
+				"SignedHeaders=host, Signature=x", "es:ESHttpPut"},
 	} {
+		req := &emulator.AWSRequest{Service: "opensearch", Operation: http.MethodPut, HTTPMethod: http.MethodPut,
+			Headers: map[string]string{"Host": tc.host, "Authorization": tc.authorization}}
 		got := emulator.IAMActionsForTest(req, req.Service, req.Operation)
-		assert.Equal(t, []string{"aoss:APIAccessAll"}, got, "a Serverless collection request")
-		requirePublished(t, published, got[0], "opensearch serverless")
+		assert.Equal(t, []string{tc.want}, got, tc.name)
+		requirePublished(t, published, got[0], "opensearch "+tc.name)
 	}
 
 	// With no request the operation is the verb, as it is for a REST request nothing resolved;
@@ -332,14 +343,39 @@ func TestIAMActions_FromTheRequest(t *testing.T) {
 		{"a transaction requires each item's action once", "dynamodb", "TransactWriteItems",
 			`{"TransactItems":[{"Delete":{}},{"Put":{}},{"Delete":{}},{"ConditionCheck":{}}]}`,
 			[]string{"dynamodb:DeleteItem", "dynamodb:PutItem", "dynamodb:ConditionCheckItem"}},
-		{"an item naming two members requires all four", "dynamodb", "TransactWriteItems",
-			`{"TransactItems":[{"Put":{},"Delete":{}}]}`,
-			[]string{"dynamodb:PutItem", "dynamodb:UpdateItem", "dynamodb:DeleteItem", "dynamodb:ConditionCheckItem"}},
-		{"an item naming none requires all four", "dynamodb", "TransactWriteItems",
+		// The handler decodes members case-insensitively and performs the first present of Put,
+		// Update, Delete and ConditionCheck, so that is the action required, whatever else the
+		// entry names.
+		{"a member spelled in lowercase is the member performed", "dynamodb", "TransactWriteItems",
+			`{"TransactItems":[{"ConditionCheck":{"TableName":"t"},"put":{"TableName":"t"}}]}`,
+			[]string{"dynamodb:PutItem"}},
+		{"a member spelled in uppercase is the member performed", "dynamodb", "TransactWriteItems",
+			`{"TransactItems":[{"CONDITIONCHECK":{},"DELETE":{}}]}`,
+			[]string{"dynamodb:DeleteItem"}},
+		{"an entry naming two members requires the one performed", "dynamodb", "TransactWriteItems",
+			`{"TransactItems":[{"Delete":{},"Update":{}}]}`,
+			[]string{"dynamodb:UpdateItem"}},
+		{"a null member is absent", "dynamodb", "TransactWriteItems",
+			`{"TransactItems":[{"Put":null,"ConditionCheck":{}}]}`,
+			[]string{"dynamodb:ConditionCheckItem"}},
+		{"an entry naming no member requires nothing", "dynamodb", "TransactWriteItems",
 			`{"TransactItems":[{"Update":{}},{"Get":{}}]}`,
+			[]string{"dynamodb:UpdateItem"}},
+		{"entries naming no member at all require all four", "dynamodb", "TransactWriteItems",
+			`{"TransactItems":[{"Get":{}}]}`,
+			[]string{"dynamodb:PutItem", "dynamodb:UpdateItem", "dynamodb:DeleteItem", "dynamodb:ConditionCheckItem"}},
+		{"a member the handler cannot decode requires all four", "dynamodb", "TransactWriteItems",
+			`{"TransactItems":[{"Put":5}]}`,
 			[]string{"dynamodb:PutItem", "dynamodb:UpdateItem", "dynamodb:DeleteItem", "dynamodb:ConditionCheckItem"}},
 		{"an empty transaction requires all four", "dynamodb", "TransactWriteItems", ``,
 			[]string{"dynamodb:PutItem", "dynamodb:UpdateItem", "dynamodb:DeleteItem", "dynamodb:ConditionCheckItem"}},
+		{"a statement member spelled in lowercase is the statement executed", "dynamodb", "ExecuteStatement",
+			`{"statement":"DELETE FROM t WHERE pk = 'a'"}`, []string{"dynamodb:PartiQLDelete"}},
+		{"of a repeated statement member the last is executed", "dynamodb", "ExecuteStatement",
+			`{"Statement":"SELECT * FROM t","STATEMENT":"DELETE FROM t WHERE pk = 'a'"}`, []string{"dynamodb:PartiQLDelete"}},
+		{"a batch's members are read as the handler reads them", "dynamodb", "BatchExecuteStatement",
+			`{"statements":[{"statement":"SELECT * FROM t"},{"Statement":"SELECT * FROM t","statement":"INSERT INTO t VALUE {'pk':'y'}"}]}`,
+			[]string{"dynamodb:PartiQLSelect", "dynamodb:PartiQLInsert"}},
 		{"ReEncrypt", "kms", "ReEncrypt", `{}`, []string{"kms:ReEncryptFrom", "kms:ReEncryptTo"}},
 		{"CreateDistributionWithTags", "cloudfront", "CreateDistributionWithTags", ``,
 			[]string{"cloudfront:CreateDistribution", "cloudfront:TagResource"}},
@@ -486,6 +522,82 @@ func TestCheckAccess_DecidesTheActionAWSAuthorizes(t *testing.T) {
 			wantDenied: "elasticfilesystem:DeleteMountTarget",
 		},
 		{
+			name:       "a Deny on the file system applies to an unversioned delete path",
+			service:    "efs",
+			statements: allowAllAnd(stmt("Deny", []string{fsARN}, "elasticfilesystem:DeleteFileSystem")),
+			req: wireReq(http.MethodDelete, "elasticfilesystem.us-east-1.amazonaws.com",
+				"/file-systems/fs-0123456789abcdef0", "", nil),
+			wantDenied: "elasticfilesystem:DeleteFileSystem",
+		},
+		{
+			name:    "a Deny on an access point applies to its delete",
+			service: "efs",
+			statements: allowAllAnd(stmt("Deny",
+				[]string{"arn:aws:elasticfilesystem:us-east-1:123456789012:access-point/fsap-0123456789abcdef0"},
+				"elasticfilesystem:DeleteAccessPoint")),
+			req: wireReq(http.MethodDelete, "elasticfilesystem.us-east-1.amazonaws.com",
+				"/2015-02-01/access-points/fsap-0123456789abcdef0", "", nil),
+			wantDenied: "elasticfilesystem:DeleteAccessPoint",
+		},
+		{
+			name:    "an access point's tags are decided against the access point",
+			service: "efs",
+			statements: []emulator.PolicyStatement{stmt("Allow",
+				[]string{"arn:aws:elasticfilesystem:us-east-1:123456789012:access-point/fsap-0123456789abcdef0"},
+				"elasticfilesystem:ListTagsForResource")},
+			req: wireReq(http.MethodGet, "elasticfilesystem.us-east-1.amazonaws.com",
+				"/2015-02-01/resource-tags/fsap-0123456789abcdef0", "", nil),
+		},
+		{
+			name:       "a file system's tags are decided against the file system",
+			service:    "efs",
+			statements: allowAllAnd(stmt("Deny", []string{fsARN}, "elasticfilesystem:TagResource")),
+			req: wireReq(http.MethodPost, "elasticfilesystem.us-east-1.amazonaws.com",
+				"/2015-02-01/resource-tags/fs-0123456789abcdef0", `{"Tags":[]}`, nil),
+			wantDenied: "elasticfilesystem:TagResource",
+		},
+		{
+			name:       "a describe naming its file system in the query is decided against it",
+			service:    "efs",
+			statements: []emulator.PolicyStatement{stmt("Allow", []string{fsARN}, "elasticfilesystem:DescribeFileSystems")},
+			req: wireReq(http.MethodGet, "elasticfilesystem.us-east-1.amazonaws.com",
+				"/2015-02-01/file-systems?FileSystemId=fs-0123456789abcdef0", "", nil),
+		},
+		{
+			name:    "an access-point describe naming its file system in the query is decided against it",
+			service: "efs",
+			statements: []emulator.PolicyStatement{stmt("Allow", []string{fsARN},
+				"elasticfilesystem:DescribeAccessPoints")},
+			req: wireReq(http.MethodGet, "elasticfilesystem.us-east-1.amazonaws.com",
+				"/2015-02-01/access-points?FileSystemId=fs-0123456789abcdef0", "", nil),
+		},
+		{
+			name:    "an access-point describe naming the access point in the query is decided against it",
+			service: "efs",
+			statements: []emulator.PolicyStatement{stmt("Allow",
+				[]string{"arn:aws:elasticfilesystem:us-east-1:123456789012:access-point/fsap-1"},
+				"elasticfilesystem:DescribeAccessPoints")},
+			req: wireReq(http.MethodGet, "elasticfilesystem.us-east-1.amazonaws.com",
+				"/2015-02-01/access-points?AccessPointId=fsap-1", "", nil),
+		},
+		{
+			name:       "an update of a file system is decided against it",
+			service:    "efs",
+			statements: allowAllAnd(stmt("Deny", []string{fsARN}, "elasticfilesystem:UpdateFileSystem")),
+			req: wireReq(http.MethodPut, "elasticfilesystem.us-east-1.amazonaws.com",
+				"/2015-02-01/file-systems/fs-0123456789abcdef0", `{}`, nil),
+			wantDenied: "elasticfilesystem:UpdateFileSystem",
+		},
+		{
+			name:       "a lowercase put beside a ConditionCheck is decided as the put the handler performs",
+			service:    "dynamodb",
+			statements: allowAllAnd(stmt("Deny", all, "dynamodb:PutItem")),
+			req: wireReq(http.MethodPost, "dynamodb.us-east-1.amazonaws.com", "/",
+				`{"TransactItems":[{"ConditionCheck":{"TableName":"t","Key":{}},"put":{"TableName":"t","Item":{}}}]}`,
+				json10("DynamoDB_20120810.TransactWriteItems")),
+			wantDenied: "dynamodb:PutItem",
+		},
+		{
 			name:       "Deny es:ESHttpDelete denies an index delete on a domain",
 			service:    "opensearch",
 			statements: allowAllAnd(stmt("Deny", all, "es:ESHttpDelete")),
@@ -591,4 +703,43 @@ func TestCheckAccess_SessionPoliciesUseTheActionAWSAuthorizes(t *testing.T) {
 	var awsErr *emulator.AWSError
 	require.ErrorAs(t, err, &awsErr)
 	assert.Contains(t, awsErr.Message, "perform: kafka:DeleteCluster (blocked by session policy)")
+}
+
+// The action authorization requires for a transaction entry is the one the handler performs,
+// however the entry spells its members: an entry carrying a ConditionCheck beside a lowercase
+// "put" is performed as a put, and so must require dynamodb:PutItem rather than
+// dynamodb:ConditionCheckItem (#1793).
+func TestIAMActions_TransactWriteItemsRequiresWhatTheHandlerPerforms(t *testing.T) {
+	t.Parallel()
+	srv := newDynamoDBTestServer(t)
+	resp := dynamodbRequest(t, srv, "CreateTable", map[string]any{
+		"TableName":            "t",
+		"KeySchema":            []any{map[string]any{"AttributeName": "pk", "KeyType": "HASH"}},
+		"AttributeDefinitions": []any{map[string]any{"AttributeName": "pk", "AttributeType": "S"}},
+		"BillingMode":          "PAY_PER_REQUEST",
+	})
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	require.NoError(t, resp.Body.Close())
+
+	body := map[string]any{"TransactItems": []any{map[string]any{
+		"ConditionCheck": map[string]any{"TableName": "t", "Key": map[string]any{"pk": av("a")},
+			"ConditionExpression": "attribute_not_exists(pk)"},
+		"put": map[string]any{"TableName": "t", "Item": map[string]any{"pk": av("a"), "v": av("x")}},
+	}}}
+	resp = dynamodbRequest(t, srv, "TransactWriteItems", body)
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	require.NoError(t, resp.Body.Close())
+
+	resp = dynamodbRequest(t, srv, "GetItem", map[string]any{"TableName": "t", "Key": map[string]any{"pk": av("a")}})
+	var got struct {
+		Item map[string]map[string]string `json:"Item"`
+	}
+	decodeDynamoJSON(t, resp, &got)
+	require.NoError(t, resp.Body.Close())
+	require.Equal(t, "x", got.Item["v"]["S"], "precondition: the handler performed the put")
+
+	raw, err := json.Marshal(body)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"dynamodb:PutItem"}, emulator.IAMActionsForTest(
+		&emulator.AWSRequest{Service: "dynamodb", Operation: "TransactWriteItems", Body: raw}, "dynamodb", "TransactWriteItems"))
 }

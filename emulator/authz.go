@@ -1188,16 +1188,7 @@ func (a *AuthController) buildResourceARN(reqCtx *RequestContext, req *AWSReques
 		}
 		return "*"
 	case "efs":
-		// A request on a file system names it in the path, /2015-02-01/file-systems/{id}[/…],
-		// and its resource is the file-system ARN, under the elasticfilesystem prefix the
-		// reference publishes it with (arn:${Partition}:elasticfilesystem:${Region}:${Account}:file-system/${FileSystemId}).
-		// A mount target, an access point or a tag request names something else in that
-		// position, so it stays "*" rather than being read as a file system (#1793).
-		pathParts := strings.SplitN(req.Path, "/", 5)
-		if len(pathParts) >= 4 && pathParts[2] == "file-systems" && pathParts[3] != "" {
-			return "arn:aws:elasticfilesystem:" + region + ":" + acct + ":file-system/" + pathParts[3]
-		}
-		return "*"
+		return efsAuthzResourceARN(req, region, acct)
 	case "glue":
 		if name := req.Params["Name"]; name != "" {
 			return "arn:aws:glue:" + region + ":" + acct + ":database/" + name

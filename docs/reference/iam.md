@@ -1215,8 +1215,10 @@ the reference names it otherwise. The renames a policy is most likely to meet ar
 `ExecuteStatement` and `BatchExecuteStatement` need `dynamodb:PartiQLSelect`, `PartiQLInsert`,
 `PartiQLUpdate` or `PartiQLDelete` by each statement's verb. KMS `ReEncrypt` needs
 `kms:ReEncryptFrom` and `kms:ReEncryptTo`, and CloudFront `CreateDistributionWithTags` needs
-`cloudfront:CreateDistribution` and `cloudfront:TagResource`. A body substrate cannot read, or a
-statement or item whose kind it cannot tell, needs every action the operation can require.
+`cloudfront:CreateDistribution` and `cloudfront:TagResource`. Each is read from the body exactly as the
+handler reads it, so an item member spelled in another case, or a second member beside the
+first, needs the action of the member the handler performs. A body that cannot be decoded, or a
+statement whose verb cannot be read, needs every action the operation can require.
 
 Three parts of this are not modelled. Each of those actions is decided against the request's
 one resource, which for all of them is `*`, and not against its own table or key
