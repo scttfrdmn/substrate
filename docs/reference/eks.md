@@ -114,8 +114,10 @@ creates the entries a working cluster needs, and so does substrate:
 
 - **The cluster creator**, unless `bootstrapClusterCreatorAdminPermissions` is false. This is a
   `STANDARD` entry for the calling principal, with `AmazonEKSClusterAdminPolicy` associated at
-  cluster scope. An assumed-role caller's entry names the role, not the session. An unauthenticated
-  caller's names the account root.
+  cluster scope. An assumed-role caller's entry names the role, not the session, with the role's
+  ARN read from IAM so that a path such as `/aws-reserved/sso.amazonaws.com/` is kept. A session
+  whose role IAM has no record of names the role at the root path. An unauthenticated caller's
+  entry names the account root.
 - **A node group's node role**, as an `EC2_LINUX` entry (`EC2_WINDOWS` for a Windows AMI), unless
   one exists.
 - **A Fargate profile's pod execution role**, as a `FARGATE_LINUX` entry, unless one exists.

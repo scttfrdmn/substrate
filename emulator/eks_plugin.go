@@ -287,7 +287,7 @@ func parseEKSOperation(method, path, rawPath string) (string, eksPathParams) {
 // principal and the policy ARN are one segment each, whatever slashes they hold once decoded. It
 // reports false, leaving [parseEKSAccessEntryPath] to route, when rawPath is empty, is not an
 // access-entry path, or carries the principal with literal slashes, so that its first segment
-// decodes to no complete IAM role or user ARN.
+// decodes to no complete principal ([eksRoutablePrincipal]).
 func parseEKSAccessEntryRaw(method, rawPath string, pp eksPathParams) (string, eksPathParams, bool) {
 	segs := strings.Split(strings.TrimPrefix(rawPath, "/"), "/")
 	if rawPath == "" || len(segs) < 4 || segs[0] != "clusters" || segs[2] != "access-entries" {
@@ -301,7 +301,7 @@ func parseEKSAccessEntryRaw(method, rawPath string, pp eksPathParams) (string, e
 		}
 		decoded = append(decoded, d)
 	}
-	if !eksPrincipalARNPattern.MatchString(decoded[0]) {
+	if !eksRoutablePrincipal(decoded[0]) {
 		return "", pp, false
 	}
 	pp.PrincipalARN = decoded[0]
@@ -323,21 +323,21 @@ func parseEKSAccessEntryRaw(method, rawPath string, pp eksPathParams) (string, e
 
 // parseEKSAccessEntryPath routes the part of a decoded access-entry path after /access-entries/,
 // for a principal sent with literal slashes. A suffix is read as /access-policies or
-// /access-policies/{policyArn} only when what precedes it is a complete IAM role or user ARN and
-// the policy part an EKS access-policy ARN; otherwise the whole remainder is the principal. That
+// /access-policies/{policyArn} only when what precedes it is a complete principal
+// ([eksRoutablePrincipal]) and the policy part an EKS access-policy ARN; otherwise the whole remainder is the principal. That
 // still leaves one reading ambiguous — a role named access-policies under a path — which no SDK
 // sends, since each escapes the principal's slashes ([parseEKSAccessEntryRaw]).
 func parseEKSAccessEntryPath(method, rest string, pp eksPathParams) (string, eksPathParams) {
 	const policies = "/access-policies"
 	if i := strings.LastIndex(rest, policies+"/"); i >= 0 {
 		principal, policy := rest[:i], rest[i+len(policies)+1:]
-		if eksPrincipalARNPattern.MatchString(principal) && eksAccessPolicyARNPattern.MatchString(policy) {
+		if eksRoutablePrincipal(principal) && eksAccessPolicyARNPattern.MatchString(policy) {
 			pp.PrincipalARN = principal
 			pp.PolicyARN = policy
 			return eksPick(method, map[string]string{http.MethodDelete: "DisassociateAccessPolicy"}), pp
 		}
 	}
-	if principal, ok := strings.CutSuffix(rest, policies); ok && eksPrincipalARNPattern.MatchString(principal) {
+	if principal, ok := strings.CutSuffix(rest, policies); ok && eksRoutablePrincipal(principal) {
 		pp.PrincipalARN = principal
 		return eksPick(method, map[string]string{
 			http.MethodPost: "AssociateAccessPolicy", http.MethodGet: "ListAssociatedAccessPolicies",

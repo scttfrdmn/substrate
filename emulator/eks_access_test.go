@@ -1,7 +1,12 @@
 package emulator_test
 
 import (
+	"encoding/json"
+	"encoding/xml"
+	"io"
+	"net/http"
 	"net/url"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -278,4 +283,57 @@ func TestEKS_AccessEntryPrincipalsThatLookLikeRoutes(t *testing.T) {
 	e.ok("DELETE", "/clusters/routes/access-entries/"+literal, nil)
 	status, _, raw := e.call("GET", "/clusters/routes/access-entries/"+url.PathEscape(literal)+"/extra", nil)
 	assert.GreaterOrEqualf(t, status, 400, "an escaped principal followed by an unrouted segment matches nothing: %s", raw)
+}
+
+// TestEKS_TheCreatorEntryKeepsTheRolesPath checks that an assumed-role creator's access entry names
+// the role's own ARN, path included, as IAM records it.
+func TestEKS_TheCreatorEntryKeepsTheRolesPath(t *testing.T) {
+	t.Parallel()
+	e := newEKSEnv(t)
+	send := func(host, method, path, auth, contentType, body string) (int, []byte) {
+		t.Helper()
+		req, err := http.NewRequestWithContext(t.Context(), method, e.ts.URL+path, strings.NewReader(body))
+		require.NoError(t, err)
+		req.Host = host
+		req.Header.Set("Content-Type", contentType)
+		req.Header.Set("Authorization", "AWS4-HMAC-SHA256 Credential="+auth+", SignedHeaders=host, Signature=unverified")
+		resp, err := http.DefaultClient.Do(req)
+		require.NoError(t, err)
+		raw, err := io.ReadAll(resp.Body)
+		require.NoError(t, err)
+		require.NoError(t, resp.Body.Close())
+		return resp.StatusCode, raw
+	}
+	const ssoPath = "/aws-reserved/sso.amazonaws.com/"
+	trust := `{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"AWS":"arn:aws:iam::123456789012:root"},"Action":"sts:AssumeRole"}]}`
+	form := url.Values{"Action": {"CreateRole"}, "Version": {"2010-05-08"}, "RoleName": {"AWSReservedSSO_Admin_0123"},
+		"Path": {ssoPath}, "AssumeRolePolicyDocument": {trust}}
+	status, raw := send("iam.amazonaws.com", "POST", "/", "AKIAIOSFODNN7EXAMPLE/20260101/us-east-1/iam/aws4_request",
+		"application/x-www-form-urlencoded", form.Encode())
+	require.Equal(t, http.StatusOK, status, "%s", raw)
+	form = url.Values{"Action": {"PutRolePolicy"}, "Version": {"2010-05-08"}, "RoleName": {"AWSReservedSSO_Admin_0123"},
+		"PolicyName": {"eks"}, "PolicyDocument": {`{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"eks:*","Resource":"*"}]}`}}
+	status, raw = send("iam.amazonaws.com", "POST", "/", "AKIAIOSFODNN7EXAMPLE/20260101/us-east-1/iam/aws4_request",
+		"application/x-www-form-urlencoded", form.Encode())
+	require.Equal(t, http.StatusOK, status, "%s", raw)
+	roleARN := "arn:aws:iam::123456789012:role" + ssoPath + "AWSReservedSSO_Admin_0123"
+	form = url.Values{"Action": {"AssumeRole"}, "Version": {"2011-06-15"}, "RoleArn": {roleARN}, "RoleSessionName": {"alice"}}
+	status, raw = send("sts.amazonaws.com", "POST", "/", "AKIAIOSFODNN7EXAMPLE/20260101/us-east-1/sts/aws4_request",
+		"application/x-www-form-urlencoded", form.Encode())
+	require.Equal(t, http.StatusOK, status, "%s", raw)
+	var assumed struct {
+		AccessKeyID string `xml:"AssumeRoleResult>Credentials>AccessKeyId"`
+	}
+	require.NoError(t, xml.Unmarshal(raw, &assumed))
+	require.NotEmpty(t, assumed.AccessKeyID)
+
+	body, err := json.Marshal(e.clusterBody("sso", map[string]any{"accessConfig": map[string]any{"authenticationMode": "API"}}))
+	require.NoError(t, err)
+	status, raw = send("eks.us-east-1.amazonaws.com", "POST", "/clusters", assumed.AccessKeyID+"/20260101/us-east-1/eks/aws4_request",
+		"application/json", string(body))
+	require.Equal(t, http.StatusOK, status, "%s", raw)
+	assert.Equal(t, []any{roleARN}, e.ok("GET", "/clusters/sso/access-entries", nil)["accessEntries"])
+	entry := e.ok("GET", eksEntryPath("sso", roleARN), nil)["accessEntry"].(map[string]any)
+	assert.Equal(t, "arn:aws:sts::123456789012:assumed-role/AWSReservedSSO_Admin_0123/{{SessionName}}", entry["username"],
+		"the default username drops the path, as the access entries guide says")
 }

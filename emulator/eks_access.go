@@ -2,6 +2,7 @@ package emulator
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"regexp"
 	"slices"
@@ -28,6 +29,16 @@ var eksAccessEntryTypes = []string{"EC2_LINUX", "EC2_WINDOWS", "FARGATE_LINUX", 
 // page: "The ARN of the IAM principal for the AccessEntry. You can specify one ARN for each access
 // entry. You can't specify the same ARN in more than one access entry" (CreateAccessEntry).
 var eksPrincipalARNPattern = regexp.MustCompile(`^arn:aws[a-z-]*:iam::(\d{12}):(role|user)/(.+)$`)
+
+// eksRoutablePrincipal reports whether s is a principal an access entry can be held for: an IAM role
+// or user ([eksPrincipalARNPattern]), or the account root, whose entry a cluster created by an
+// unattributed caller carries ([EKSPlugin.creatorPrincipal]).
+func eksRoutablePrincipal(s string) bool {
+	return eksPrincipalARNPattern.MatchString(s) || eksRootPrincipalPattern.MatchString(s)
+}
+
+// eksRootPrincipalPattern is an account root's ARN.
+var eksRootPrincipalPattern = regexp.MustCompile(`^arn:aws[a-z-]*:iam::\d{12}:root$`)
 
 // eksAccessPolicyARNPattern is the shape an access policy's ARN takes ([eksAccessPolicyARN]).
 var eksAccessPolicyARNPattern = regexp.MustCompile(`^arn:aws[a-z-]*:eks::aws:cluster-access-policy/[^/]+$`)
@@ -250,22 +261,39 @@ func (p *EKSPlugin) ensureNodeEntry(reqCtx *RequestContext, c *EKSCluster, princ
 	})
 }
 
-// eksCreatorPrincipal is the IAM principal a cluster's creator access entry names: the caller's IAM
+// creatorPrincipal is the IAM principal a cluster's creator access entry names: the caller's IAM
 // user or role, the role behind an assumed-role session, or the account root for a caller substrate
-// cannot attribute to either.
-func eksCreatorPrincipal(reqCtx *RequestContext) string {
+// cannot attribute to either. A session's ARN carries its role's name but not the role's path, so
+// the role's ARN is read from IAM's record of it, which keeps a path such as an IAM Identity Center
+// role's /aws-reserved/sso.amazonaws.com/. A session whose role IAM holds no record of — a
+// credential registered without creating the role — names the role at the root path, the one ARN
+// its name alone gives.
+func (p *EKSPlugin) creatorPrincipal(reqCtx *RequestContext) (string, error) {
 	root := "arn:aws:iam::" + reqCtx.AccountID + ":root"
 	if reqCtx.Principal == nil {
-		return root
+		return root, nil
 	}
 	entity, ok := iamEntityForPrincipalARN(reqCtx.Principal.ARN)
 	if !ok {
-		return root
+		return root, nil
 	}
-	if strings.Contains(reqCtx.Principal.ARN, ":assumed-role/") {
-		return "arn:aws:iam::" + entity.Account + ":role/" + entity.Name
+	if !strings.Contains(reqCtx.Principal.ARN, ":assumed-role/") {
+		return reqCtx.Principal.ARN, nil
 	}
-	return reqCtx.Principal.ARN
+	raw, err := p.state.Get(context.Background(), iamNamespace, iamRoleKey(entity.Account, entity.Name))
+	if err != nil {
+		return "", fmt.Errorf("eks creator role %s: %w", entity.Name, err)
+	}
+	if raw != nil {
+		var role IAMRole
+		if err := json.Unmarshal(raw, &role); err != nil {
+			return "", fmt.Errorf("eks creator role %s: %w", entity.Name, err)
+		}
+		if role.ARN != "" {
+			return role.ARN, nil
+		}
+	}
+	return "arn:aws:iam::" + entity.Account + ":role/" + entity.Name, nil
 }
 
 // bootstrapCreatorEntry creates the cluster creator's access entry, a STANDARD entry with
@@ -275,7 +303,10 @@ func eksCreatorPrincipal(reqCtx *RequestContext) string {
 // (terraform-aws-modules/terraform-aws-eks#3293). Its ARN's UUID comes from the
 // "creator-access-entry" side stream.
 func (p *EKSPlugin) bootstrapCreatorEntry(reqCtx *RequestContext, c *EKSCluster) error {
-	principal := eksCreatorPrincipal(reqCtx)
+	principal, err := p.creatorPrincipal(reqCtx)
+	if err != nil {
+		return err
+	}
 	now := c.CreatedAt
 	return eksPutRecord(context.Background(), p.state, eksAccessEntryKey(reqCtx, c.Name, principal), EKSAccessEntry{
 		ClusterName:  c.Name,
