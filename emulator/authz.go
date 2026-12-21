@@ -1096,8 +1096,6 @@ func (a *AuthController) buildResourceARN(reqCtx *RequestContext, req *AWSReques
 	switch req.Service {
 	case "s3":
 		return buildS3ARN(req)
-	case s3controlNamespace:
-		return s3controlAuthzResourceARN(req, region, acct)
 	case "iam":
 		// An IAM operation whose resource [iamAuthzResources] could not resolve: one AWS
 		// publishes no resource types for, such as ListUsers, or one whose name parameter

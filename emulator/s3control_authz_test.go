@@ -2,6 +2,7 @@ package emulator_test
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"net/http"
 	"testing"
@@ -268,24 +269,35 @@ func TestS3ControlAuthz_AccessPointConditionKeys(t *testing.T) {
 }
 
 // TestS3ControlAuthz_UnreadableRecordFailsClosed asserts a state failure reading the record an
-// access point or bucket condition is decided against refuses the request with that failure,
-// rather than deciding it with the network origin or tags missing.
+// access point or bucket condition is decided against, or a record that does not decode, refuses
+// the request with that failure, rather than deciding it with the network origin or tags missing.
 func TestS3ControlAuthz_UnreadableRecordFailsClosed(t *testing.T) {
 	doc := s3AuthzPolicy([]string{"s3:*"}, emulator.PolicyStatement{
 		Effect: "Deny", Action: emulator.StringOrSlice{"s3:DeleteAccessPoint", "s3:TagResource"}, Resource: emulator.StringOrSlice{"*"},
 		Condition: map[string]map[string]emulator.StringOrSlice{"StringEquals": {"s3:AccessPointNetworkOrigin": {"VPC"}}},
 	})
 	cases := []struct {
-		name, namespace, prefix string
-		req                     *emulator.AWSRequest
+		name, namespace, prefix, key string
+		req                          *emulator.AWSRequest
 	}{
-		{"an access point", "s3control", "access_point:", s3controlAuthzReq(http.MethodDelete, "/v20180820/accesspoint/ap", "", nil)},
-		{"an access point's tags", "s3control", "access_point:", s3controlAuthzReq(http.MethodPost,
-			"/v20180820/tags/arn:aws:s3:us-east-1:123456789012:accesspoint/ap", s3controlTagBody("k", "v"), nil)},
-		{"a bucket's tags", "s3", "bucket:", s3controlAuthzReq(http.MethodPost, "/v20180820/tags/arn:aws:s3:::b",
+		{"an access point", "s3control", "access_point:", "access_point:123456789012/us-east-1/ap",
+			s3controlAuthzReq(http.MethodDelete, "/v20180820/accesspoint/ap", "", nil)},
+		{"an access point's tags", "s3control", "access_point:", "access_point:123456789012/us-east-1/ap",
+			s3controlAuthzReq(http.MethodPost, "/v20180820/tags/arn:aws:s3:us-east-1:123456789012:accesspoint/ap",
+				s3controlTagBody("k", "v"), nil)},
+		{"a bucket's tags", "s3", "bucket:", "bucket:b", s3controlAuthzReq(http.MethodPost, "/v20180820/tags/arn:aws:s3:::b",
 			s3controlTagBody("k", "v"), nil)},
 	}
 	for _, tc := range cases {
+		t.Run(tc.name+" that does not decode", func(t *testing.T) {
+			err := s3controlAuthzCheck(t, doc, tc.req, func(state emulator.StateManager) {
+				require.NoError(t, state.Put(context.Background(), tc.namespace, tc.key, []byte("{")))
+			})
+			require.Error(t, err)
+			var awsErr *emulator.AWSError
+			assert.False(t, errors.As(err, &awsErr), "a record that does not decode is a failure, not a decision: %v", err)
+			assert.Contains(t, err.Error(), "unmarshal")
+		})
 		t.Run(tc.name, func(t *testing.T) {
 			const user = "s3ctl"
 			state := &s3controlKeyFaultState{
