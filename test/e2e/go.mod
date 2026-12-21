@@ -11,6 +11,9 @@ require (
 	github.com/aws/aws-sdk-go-v2/service/account v1.44.2
 	github.com/aws/aws-sdk-go-v2/service/cloudformation v1.89.2
 	github.com/aws/aws-sdk-go-v2/service/cloudwatch v1.79.2
+	github.com/aws/aws-sdk-go-v2/service/codebuild v1.82.1
+	github.com/aws/aws-sdk-go-v2/service/codedeploy v1.50.0
+	github.com/aws/aws-sdk-go-v2/service/codepipeline v1.59.2
 	github.com/aws/aws-sdk-go-v2/service/cognitoidentity v1.44.2
 	github.com/aws/aws-sdk-go-v2/service/cognitoidentityprovider v1.82.2
 	github.com/aws/aws-sdk-go-v2/service/configservice v1.78.2
@@ -19,7 +22,9 @@ require (
 	github.com/aws/aws-sdk-go-v2/service/iam v1.72.2
 	github.com/aws/aws-sdk-go-v2/service/lambda v1.122.1
 	github.com/aws/aws-sdk-go-v2/service/organizations v1.66.2
+	github.com/aws/aws-sdk-go-v2/service/resourcegroupstaggingapi v1.44.2
 	github.com/aws/aws-sdk-go-v2/service/s3 v1.119.2
+	github.com/aws/aws-sdk-go-v2/service/servicediscovery v1.52.2
 	github.com/aws/aws-sdk-go-v2/service/servicequotas v1.45.2
 	github.com/aws/aws-sdk-go-v2/service/sns v1.50.2
 	github.com/aws/aws-sdk-go-v2/service/sts v1.57.2

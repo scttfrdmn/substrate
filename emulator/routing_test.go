@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -174,7 +175,7 @@ func TestPluginRouting_RowsAreComplete(t *testing.T) {
 			assert.NotEmpty(t, route.Hosts, "row must give at least one example endpoint host")
 			assert.NotEmpty(t, route.SigningNames, "row must give at least one SigV4 signing name")
 
-			if route.Protocol == "JSON" {
+			if slices.Contains(strings.Split(route.Protocol, " / "), "JSON") {
 				assert.NotEmpty(t, route.TargetPrefix,
 					"a JSON plugin is addressed by X-Amz-Target, which is the only signal a "+
 						"--endpoint-url caller supplies; record the prefix its model declares")

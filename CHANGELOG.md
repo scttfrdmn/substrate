@@ -20,6 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - EC2: a launch mapping naming an AMI's own device overrides it, keeping the device's size, type, IOPS and encryption it leaves unset, as Terraform's `root_block_device` needs (#1738).
 - S3: bodies live under a hash of the exact key and version ID; versioned multipart uploads create versions; a write that fails leaves the key unchanged (#1755).
 - S3: CopyObject into a versioning-enabled bucket creates a version, answering `x-amz-version-id` and `x-amz-copy-source-version-id` (#1768).
+- Cloud Map, CodeBuild, CodeDeploy, CodePipeline, Tagging, Health: Smithy RPC v2 CBOR, which aws-sdk-go-v2 and the next Terraform provider prefer, is answered through a model-driven bridge, errors included (#1733).
 
 ### Security
 
@@ -41,6 +42,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - S3: grant `s3:GetObjectAttributes` beside `s3:GetObject` for `GetObjectAttributes` (with `versionId`, `s3:GetObjectVersionAttributes` beside `s3:GetObjectVersion`), and `s3:GetObjectTorrent` or `s3:GetObjectVersionTorrent` for `GetObjectTorrent` (#1788).
 - S3: `DeleteObjects` is authorized per `<Object>` against `arn:aws:s3:::<bucket>/<key>`, so grant `s3:DeleteObject` on object ARNs, not only the bucket ARN. A refused key comes back as a per-key `AccessDenied` in a `200` (#1788).
 - IAM: a policy naming substrate's plugin names grants nothing; write AWS's prefixes instead: `msk:*` → `kafka:*`, `efs:*` → `elasticfilesystem:*`, `emrserverless:*` → `emr-serverless:*`, `sesv2:*` → `ses:*`, `monitoring:*` → `cloudwatch:*`, `eventbridge:*` → `events:*`, `tagging:*` → `tag:*`, `bedrock-runtime:*` → `bedrock:*`, `apigatewayv2:*` → `apigateway:<method>`, `opensearch:*` → `es:ESHttp<Method>` or `aoss:APIAccessAll`, `execute-api:<method>` → `execute-api:Invoke`. Renamed operations take AWS's action: the SQS and SNS batch operations → the action they batch, `timestream:Query` → `timestream:Select`, Budgets → `budgets:ModifyBudget`/`ViewBudget`, `appsync:ExecuteGraphQL` → `appsync:GraphQL`, `lambda:GetLayerVersionByArn` → `lambda:GetLayerVersion`, and the S3 CORS, encryption, lifecycle, notification and public-access-block subresources → the names in `docs/reference/iam.md`; DynamoDB transactions and PartiQL, KMS `ReEncrypt` and CloudFront `CreateDistributionWithTags` need each action they require (#1793).
+- Cloud Map, CodeBuild, CodeDeploy, CodePipeline, Tagging, Health: a recorded RPC v2 CBOR request to one of these services, which answered `ServiceNotAvailable` (501) or a JSON `SerializationException`, now succeeds on replay; re-record any stream that holds one (#1733).
 
 ## [v0.135.0] - 2026-12-20
 

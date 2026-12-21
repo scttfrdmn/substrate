@@ -1,7 +1,7 @@
 # CodeDeploy
 
 **Endpoint:** `codedeploy.{region}.amazonaws.com`
-**Protocol:** JSON (`X-Amz-Target: CodeDeploy_20141006.{Op}`), API version 2014-10-06
+**Protocol:** JSON (`X-Amz-Target: CodeDeploy_20141006.{Op}`), and [Smithy RPC v2 CBOR](/reference/concepts/routing#rpc-v2-cbor-for-the-json-plugins) at `/service/{Name}/operation/{Op}`, which aws-sdk-go-v2 prefers, API version 2014-10-06
 
 Nine of the forty-eight published operations, over three resources: an application, its deployment
 groups, and a deployment. Every record is keyed by account and Region, so two accounts, or one account

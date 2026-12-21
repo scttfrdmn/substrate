@@ -204,13 +204,39 @@ func TestDetectQueryMode(t *testing.T) {
 // TestRPCV2CBORTargetConflict covers the one combination the specification requires a
 // server to reject. Both spellings of the target header count: the JSON RPC protocols
 // send X-Amz-Target and the specification's prohibition names X-Amzn-Target, and a
-// server that refused only one of them would let the other through.
+// server that refused only one of them would let the other through. A CBOR body at an
+// RPC v2 path is a CBOR request without the Smithy-Protocol header, so it counts too.
 func TestRPCV2CBORTargetConflict(t *testing.T) {
+	const rpcv2Path = "/service/CodeBuild_20161006/operation/ListProjects"
 	tests := []struct {
 		name    string
+		path    string
 		headers map[string]string
 		want    bool
 	}{
+		{
+			name:    "CBOR body at the RPC v2 path with X-Amz-Target, no Smithy-Protocol",
+			path:    rpcv2Path,
+			headers: map[string]string{"Content-Type": "application/cbor", "X-Amz-Target": "Svc.Op"},
+			want:    true,
+		},
+		{
+			name:    "CBOR body at the RPC v2 path with X-Amzn-Target, no Smithy-Protocol",
+			path:    rpcv2Path,
+			headers: map[string]string{"Content-Type": "application/cbor", "X-Amzn-Target": "Svc.Op"},
+			want:    true,
+		},
+		{
+			name:    "CBOR body at the RPC v2 path alone",
+			path:    rpcv2Path,
+			headers: map[string]string{"Content-Type": "application/cbor"},
+			want:    false,
+		},
+		{
+			name:    "CBOR Content-Type with X-Amz-Target off the RPC v2 path",
+			headers: map[string]string{"Content-Type": "application/cbor", "X-Amz-Target": "Svc.Op"},
+			want:    false,
+		},
 		{
 			name:    "CBOR with X-Amz-Target",
 			headers: map[string]string{"Smithy-Protocol": "rpc-v2-cbor", "X-Amz-Target": "Svc.Op"},
@@ -234,7 +260,11 @@ func TestRPCV2CBORTargetConflict(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			got := emulator.RPCV2CBORTargetConflictForTest(requestWith(t, "/", tc.headers))
+			path := tc.path
+			if path == "" {
+				path = "/"
+			}
+			got := emulator.RPCV2CBORTargetConflictForTest(requestWith(t, path, tc.headers))
 			assert.Equal(t, tc.want, got)
 		})
 	}

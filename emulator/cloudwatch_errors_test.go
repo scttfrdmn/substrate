@@ -148,6 +148,11 @@ func TestErrorProtocolForRequest(t *testing.T) {
 
 		// #758: sso is JSON RPC now, and stays JSON RPC whatever arrives.
 		{"sso is JSON RPC", "sso", form, emulator.ErrProtoJSONRPCForTest},
+
+		// #1733: a bridged JSON plugin follows its caller between CBOR and JSON.
+		{"Cloud Map over CBOR", "servicediscovery", cbor, emulator.ErrProtoRPCV2CBORForTest},
+		{"Cloud Map over JSON RPC", "servicediscovery", jsonRPC, emulator.ErrProtoJSONRPCForTest},
+		{"Cloud Map with neither marker is JSON RPC", "servicediscovery", form, emulator.ErrProtoJSONRPCForTest},
 	}
 
 	for _, tc := range tests {
@@ -165,8 +170,11 @@ func TestErrorProtocolForRequest(t *testing.T) {
 
 	// Keeping the multi-protocol set small is the property, not an implementation
 	// detail: every name in it is a service whose single-protocol guarantee is given up.
-	t.Run("only CloudWatch is multi-protocol", func(t *testing.T) {
-		assert.Equal(t, []string{"monitoring"}, emulator.MultiProtocolServicesForTest())
+	// CloudWatch serves three protocols itself, and the six JSON plugins answer CBOR
+	// through the RPC v2 bridge (#1733).
+	t.Run("CloudWatch and the bridged plugins are multi-protocol", func(t *testing.T) {
+		assert.Equal(t, []string{"codebuild", "codedeploy", "codepipeline", "health", "monitoring",
+			"servicediscovery", "tagging"}, emulator.MultiProtocolServicesForTest())
 	})
 }
 

@@ -143,8 +143,21 @@ func ParseAWSRequest(r *http.Request) (*AWSRequest, *RequestContext, error) {
 	// ran another: "DELETE /schedules/nightly?Action=GetSchedule" would be authorized as
 	// scheduler:GetSchedule and delete the schedule (#1787). resolveOperationName names the request
 	// from its method and path below, and an unresolvable one stays the verb.
+	//
+	// An RPC v2 CBOR request names its operation in the path and nowhere else, so an Action
+	// parameter beside the path is ignored for the same reason: honoring
+	// "/service/CodeBuild_20161006/operation/ListProjects?Action=DeleteProject" would delete a
+	// project the caller asked to list. A target beside the path is refused outright
+	// ([rpcV2CBORTargetConflict]).
+	protocol := detectWireProtocol(r)
 	operation := r.Method
-	if !isRESTProtocolService(service) {
+	switch {
+	case isRESTProtocolService(service):
+	case protocol == WireRPCV2CBOR:
+		if op := extractOperationFromPath(r.URL.Path); op != "" {
+			operation = op
+		}
+	default:
 		operation = extractOperation(target, params, r.Method, r.URL.Path)
 	}
 	region := extractRegion(host, authHeader)
@@ -161,7 +174,7 @@ func ParseAWSRequest(r *http.Request) (*AWSRequest, *RequestContext, error) {
 		// — authorization, fault injection, the plugin, and the error serializer —
 		// agrees about what the caller sent. Both are pure reads of r's headers and
 		// path, so they cost nothing on the query path that ignores them (#757).
-		Protocol:  detectWireProtocol(r),
+		Protocol:  protocol,
 		QueryMode: detectQueryMode(r),
 	}
 
@@ -343,18 +356,10 @@ var targetServiceAliases = map[string]string{
 	"awshealth": "health",
 	// "GraniteServiceVersion20100801" → no strip, no "_" version suffix →
 	// "graniteserviceversion20100801". Granite is the internal code-name for
-	// CloudWatch, the way Trent is for KMS. The name was already in
-	// smithyServiceAliases for the rpc-v2-cbor URL path but absent here, and
-	// CloudWatch's model declares protocols ['smithy-rpc-v2-cbor','json','query']:
-	// botocore resolves "json" first and sends this target, while aws-sdk-go-v2
-	// takes the CBOR path that substrate already routed. So substrate's own suite
-	// and test/e2e were green over an endpoint no AWS CLI or boto3 caller could
-	// reach — every such call answered ServiceNotAvailable (#739).
-	//
-	// Routing the target is not the whole story: the CLI then sends
-	// application/x-amz-json-1.0 to a handler that reads query-form parameters and
-	// answers XML. That is a protocol gap in CloudWatchPlugin, filed separately;
-	// this alias only makes the request arrive.
+	// CloudWatch, the way Trent is for KMS. CloudWatch's model declares protocols
+	// ['smithy-rpc-v2-cbor','json','query']: botocore resolves "json" first and sends
+	// this target, while aws-sdk-go-v2 sends the same name in the rpc-v2-cbor URL
+	// path, which extractServiceFromPath reduces through this table too (#739).
 	"graniteserviceversion20100801": "monitoring",
 	// "email" is the endpoint prefix of both SES APIs; refineSESVersion separates them.
 	"email": "ses",
@@ -470,7 +475,15 @@ func extractServiceFromTarget(target string) string {
 	if seg := strings.LastIndexByte(ns, '.'); seg >= 0 {
 		ns = ns[seg+1:]
 	}
+	return serviceFromNamespace(ns)
+}
 
+// serviceFromNamespace reduces a service namespace to a lowercase service name: an
+// X-Amz-Target namespace, or the Smithy service name an RPC v2 CBOR path carries. The two are
+// one name — aws-sdk-go-v2 puts the service shape's name in the CBOR path, and a JSON model's
+// targetPrefix is that same shape name — so one reduction serves both, and a JSON plugin whose
+// target routes is reachable over CBOR as well (#1733).
+func serviceFromNamespace(ns string) string {
 	// Strip known prefixes: "Amazon" prefix (AmazonDynamoDB → dynamodb). Note
 	// that "AWS" is *not* stripped — an "AWS…" namespace resolves through
 	// targetServiceAliases with the prefix intact.
@@ -588,38 +601,25 @@ func isS3ControlHost(host string) bool {
 	return false
 }
 
-// smithyServiceAliases maps Smithy internal service IDs (lower-cased) found in
-// Smithy RPC v2 CBOR URLs (/service/<ServiceId>/operation/<Op>) to Substrate's
-// canonical service names.  Only services that use the rpc-v2-cbor protocol
-// for at least one operation need entries here.
-var smithyServiceAliases = map[string]string{
-	// CloudWatch uses Smithy ID "GraniteServiceVersion20100801" for
-	// operations that have migrated to the rpc-v2-cbor transport (e.g.
-	// GetMetricData in cloudwatch SDK v1.55+).
-	"graniteserviceversion20100801": "monitoring",
-}
-
-// extractServiceFromPath returns the first path segment when the URL path
-// begins with "/service/<name>/".  The segment is looked up in
-// smithyServiceAliases so that Smithy internal service IDs (e.g.
-// "GraniteServiceVersion20100801") are resolved to canonical names.
+// extractServiceFromPath returns the service named by the first path segment when the URL path
+// begins with "/service/<name>/", the shape of a Smithy RPC v2 CBOR request
+// (/service/<ServiceName>/operation/<Op>). The segment is the Smithy service shape's name —
+// "GraniteServiceVersion20100801" for CloudWatch, "Route53AutoNaming_v20170314" for Cloud Map —
+// and is reduced by [serviceFromNamespace], the reduction an X-Amz-Target namespace takes.
 func extractServiceFromPath(urlPath string) string {
 	// Expected pattern: /service/<name>/...
 	const prefix = "/service/"
 	if !strings.HasPrefix(urlPath, prefix) {
 		return ""
 	}
-	rest := urlPath[len(prefix):]
-	var raw string
-	if slash := strings.IndexByte(rest, '/'); slash > 0 {
-		raw = strings.ToLower(rest[:slash])
-	} else {
-		raw = strings.ToLower(rest)
+	name := urlPath[len(prefix):]
+	if slash := strings.IndexByte(name, '/'); slash >= 0 {
+		name = name[:slash]
 	}
-	if canonical, ok := smithyServiceAliases[raw]; ok {
-		return canonical
+	if name == "" {
+		return ""
 	}
-	return raw
+	return serviceFromNamespace(name)
 }
 
 // extractOperationFromPath extracts the operation name from a Smithy RPC v2

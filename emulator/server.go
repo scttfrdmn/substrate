@@ -961,23 +961,15 @@ func (s *Server) handleAWSRequest(w http.ResponseWriter, r *http.Request) {
 	reqCtx.IDs = NewIDMint(requestID)
 	reqCtx.Timestamp = s.tc.Now()
 
-	// Step 1.1: refuse a request that declares RPC v2 CBOR and also carries a target
-	// header. The specification requires a server to reject it, and substrate has a
-	// concrete reason to: it routes on X-Amz-Target before anything else, so honoring
-	// such a request would mean invoking whatever the target named while answering in
-	// the serialization the path asked for — silently ignoring the operation the client
-	// actually addressed. Refusing is the only answer that cannot be wrong.
-	//
-	// The code is substrate's choice: the specification mandates the rejection without
-	// naming a code, so this is SerializationException, which is what AWS returns for a
-	// framing-level protocol violation and what both reference clients classify as a
-	// non-retryable client error (#757).
+	// Step 1.1: refuse an RPC v2 CBOR request that also carries a target header, whether
+	// the Smithy-Protocol header or a CBOR body at an RPC v2 path made it one. The
+	// specification requires a server to reject it, and substrate has a concrete reason
+	// to: it routes on X-Amz-Target before anything else, so honoring such a request
+	// would mean invoking whatever the target named while answering in the serialization
+	// the path asked for — silently ignoring the operation the client actually addressed.
+	// Refusing is the only answer that cannot be wrong.
 	if rpcV2CBORTargetConflict(r) {
-		s.writeError(w, &AWSError{
-			Code:       "SerializationException",
-			Message:    "a request declaring Smithy-Protocol: rpc-v2-cbor must not carry an X-Amz-Target header",
-			HTTPStatus: http.StatusBadRequest,
-		}, r, req.Service, reqCtx.RequestID)
+		s.writeError(w, rpcV2CBORTargetConflictError(), r, req.Service, reqCtx.RequestID)
 		return
 	}
 

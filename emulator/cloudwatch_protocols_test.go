@@ -739,3 +739,84 @@ func TestCW_EndToEnd_MalformedCBORIsRefused(t *testing.T) {
 	require.True(t, ok, "got %T", decoded)
 	assert.Equal(t, "SerializationException", doc["__type"])
 }
+
+// TestCW_EndToEnd_CBORWithTargetIsRefused sends CloudWatch's native CBOR path a target naming a
+// different operation. A CBOR body at /service/{S}/operation/{Op} is a CBOR request with or without
+// the Smithy-Protocol header, so both forms are refused and the target's PutMetricData does not
+// run; the same path without a target is served as it always was.
+func TestCW_EndToEnd_CBORWithTargetIsRefused(t *testing.T) {
+	t.Parallel()
+	srv := newCWAlarmTestServer(t)
+
+	put, err := emulator.CBOREncodeForTest(emulator.CBORMapForTest(
+		emulator.CBORPairForTest{Key: "Namespace", Value: "CargoShip/Target"},
+		emulator.CBORPairForTest{Key: "MetricData", Value: []any{
+			emulator.CBORMapForTest(
+				emulator.CBORPairForTest{Key: "MetricName", Value: "RequestCount"},
+				emulator.CBORPairForTest{Key: "Value", Value: 1.0},
+			),
+		}},
+	))
+	require.NoError(t, err)
+
+	const path = "/service/GraniteServiceVersion20100801/operation/ListMetrics"
+	for name, headers := range map[string]map[string]string{
+		"no Smithy-Protocol":     {"X-Amz-Target": "GraniteServiceVersion20100801.PutMetricData"},
+		"Smithy-Protocol header": {"Smithy-Protocol": "rpc-v2-cbor", "X-Amz-Target": "GraniteServiceVersion20100801.PutMetricData"},
+	} {
+		resp := cwPost(t, srv, path, "application/cbor", string(put), headers)
+		defer resp.Body.Close() //nolint:errcheck
+		assert.Equal(t, http.StatusBadRequest, resp.StatusCode, name)
+		assert.Equal(t, "application/cbor", resp.Header.Get("Content-Type"), name)
+		decoded, err := emulator.CBORDecodeForTest(cwReadBytes(t, resp))
+		require.NoError(t, err, name)
+		doc, ok := decoded.(map[string]any)
+		require.True(t, ok, "%s: got %T", name, decoded)
+		assert.Equal(t, "SerializationException", doc["__type"], name)
+	}
+
+	list := cwPost(t, srv, path, "application/cbor", "\xa0", map[string]string{"Smithy-Protocol": "rpc-v2-cbor"})
+	defer list.Body.Close() //nolint:errcheck
+	assert.Equal(t, http.StatusOK, list.StatusCode)
+	assert.Equal(t, "application/cbor", list.Header.Get("Content-Type"))
+	decoded, err := emulator.CBORDecodeForTest(cwReadBytes(t, list))
+	require.NoError(t, err)
+	doc, ok := decoded.(map[string]any)
+	require.True(t, ok, "got %T", decoded)
+	assert.Equal(t, []any{}, doc["Metrics"], "the refused PutMetricData must not have published a metric")
+}
+
+// TestCW_EndToEnd_CBORPathAloneNamesTheOperation sends an Action parameter naming PutMetricData
+// beside CloudWatch's ListMetrics RPC v2 path. The path names a CBOR request's operation, so the
+// metrics are listed and nothing is published.
+func TestCW_EndToEnd_CBORPathAloneNamesTheOperation(t *testing.T) {
+	t.Parallel()
+	srv := newCWAlarmTestServer(t)
+
+	put, err := emulator.CBOREncodeForTest(emulator.CBORMapForTest(
+		emulator.CBORPairForTest{Key: "Namespace", Value: "CargoShip/Decoy"},
+		emulator.CBORPairForTest{Key: "MetricData", Value: []any{
+			emulator.CBORMapForTest(
+				emulator.CBORPairForTest{Key: "MetricName", Value: "RequestCount"},
+				emulator.CBORPairForTest{Key: "Value", Value: 1.0},
+			),
+		}},
+	))
+	require.NoError(t, err)
+
+	const path = "/service/GraniteServiceVersion20100801/operation/ListMetrics"
+	cbor := map[string]string{"Smithy-Protocol": "rpc-v2-cbor"}
+	decoy := cwPost(t, srv, path+"?Action=PutMetricData", "application/cbor", string(put), cbor)
+	defer decoy.Body.Close() //nolint:errcheck
+	assert.Equal(t, http.StatusOK, decoy.StatusCode)
+	assert.Equal(t, "application/cbor", decoy.Header.Get("Content-Type"), "ListMetrics answers a body; PutMetricData would not")
+
+	list := cwPost(t, srv, path, "application/cbor", "\xa0", cbor)
+	defer list.Body.Close() //nolint:errcheck
+	require.Equal(t, http.StatusOK, list.StatusCode)
+	decoded, err := emulator.CBORDecodeForTest(cwReadBytes(t, list))
+	require.NoError(t, err)
+	doc, ok := decoded.(map[string]any)
+	require.True(t, ok, "got %T", decoded)
+	assert.Equal(t, []any{}, doc["Metrics"], "the Action parameter's PutMetricData must not have published a metric")
+}
