@@ -73,13 +73,6 @@ type eksClusterOut struct {
 	KubeControllerManagerCfg json.RawMessage               `json:"kubeControllerManagerConfig,omitempty"`
 }
 
-// eksClusterEchoed are the Cluster members answered back from the request unchanged.
-var eksClusterEchoed = []string{
-	"encryptionConfig", "outpostConfig", "zonalShiftConfig", "remoteNetworkConfig", "computeConfig",
-	"storageConfig", "controlPlaneScalingConfig", "kubeApiServerConfig", "kubeSchedulerConfig",
-	"kubeControllerManagerConfig",
-}
-
 // eksClusterWire projects a cluster as one observation reports it.
 //
 // While a cluster is CREATING or PENDING its endpoint, certificate authority data and OIDC issuer

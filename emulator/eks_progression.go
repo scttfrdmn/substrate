@@ -106,7 +106,6 @@ var (
 	eksNodegroupStatuses      = []string{"CREATING", "ACTIVE", "UPDATING", "DELETING", "CREATE_FAILED", "DELETE_FAILED", "DEGRADED"}
 	eksFargateProfileStatuses = []string{"CREATING", "ACTIVE", "DELETING", "CREATE_FAILED", "DELETE_FAILED"}
 	eksAddonStatuses          = []string{"CREATING", "ACTIVE", "CREATE_FAILED", "UPDATING", "DELETING", "DELETE_FAILED", "DEGRADED", "UPDATE_FAILED"}
-	eksUpdateStatuses         = []string{"InProgress", "Failed", "Cancelled", "Successful"}
 
 	eksClusterIssueCodes = []string{"AccessDenied", "ClusterUnreachable", "ConfigurationConflict", "InternalFailure",
 		"ResourceLimitExceeded", "ResourceNotFound", "IamRoleNotFound", "VpcNotFound", "InsufficientFreeAddresses",

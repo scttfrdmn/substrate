@@ -9,7 +9,7 @@ import (
 // bookkeeping members a record carries — its account, Region and timestamps as Go values, its
 // transition — never reach a response body.
 //
-// Several request members EKS answers back unchanged and substrate gives no behaviour (auto mode's
+// Several request members EKS answers back unchanged and substrate gives no behavior (auto mode's
 // computeConfig and storageConfig, zonal shift, remote networks, the control-plane component
 // configs, a node group's warm pool and repair config, …). Those are held as the raw JSON the
 // request carried and echoed, so a Terraform read finds what it wrote and plans no change.

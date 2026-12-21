@@ -26,7 +26,7 @@ var eksAccessEntryTypes = []string{"EC2_LINUX", "EC2_WINDOWS", "FARGATE_LINUX", 
 
 // eksPrincipalARNPattern is the shape an access entry's principalArn takes: an IAM role or user. The
 // page: "The ARN of the IAM principal for the AccessEntry. You can specify one ARN for each access
-// entry. You can't specify the same ARN in more than one access entry."
+// entry. You can't specify the same ARN in more than one access entry" (CreateAccessEntry).
 var eksPrincipalARNPattern = regexp.MustCompile(`^arn:aws[a-z-]*:iam::(\d{12}):(role|user)/(.+)$`)
 
 // eksAccessPolicies are the access policies ListAccessPolicies lists and AssociateAccessPolicy
