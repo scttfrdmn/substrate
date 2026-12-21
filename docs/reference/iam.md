@@ -1199,7 +1199,7 @@ the reference names it otherwise. The renames a policy is most likely to meet ar
   `s3:GetBucketNotification`, `s3:PutBucketPublicAccessBlock`), and its `Delete` is its `Put`.
   An object request naming `versionId` takes the version action (`s3:GetObjectVersion`,
   `s3:DeleteObjectVersion` and the rest, listed under the S3 page's
-  [Version permissions](./s3.md#version-permissions)).
+  [Version permissions](/reference/s3#version-permissions)).
 - SQS `SendMessageBatch`, `DeleteMessageBatch` and `ChangeMessageVisibilityBatch`, and SNS
   `PublishBatch`, are the action they batch.
 - Lambda `Invoke` is `lambda:InvokeFunction`, and `GetLayerVersionByArn` is
