@@ -1165,6 +1165,71 @@ match. That was a separate gap in how IAM's request resource is derived, closed 
 [what resource an IAM request is decided against](#what-resource-an-iam-request-is-decided-against),
 below. The bundled policy now grants the caller their own password and nothing else.
 
+## Which action a request is decided as
+
+**Every request is decided as the action AWS's Service Authorization Reference names for its
+operation**, `<service prefix>:<action>`
+([#1793](https://github.com/scttfrdmn/substrate/issues/1793)). A policy written for AWS
+therefore means the same thing here, and a policy written against a plugin's registration name
+grants nothing. The prefix is AWS's, which is not always the name the plugin is registered
+under:
+
+| Plugin | Actions are | Example |
+|--------|-------------|---------|
+| `msk` | `kafka:*` | `kafka:DeleteCluster` |
+| `efs` | `elasticfilesystem:*` | `elasticfilesystem:DeleteFileSystem` |
+| `emrserverless` | `emr-serverless:*` | `emr-serverless:StartJobRun` |
+| `sesv2` | `ses:*` | `ses:SendEmail` |
+| `monitoring` | `cloudwatch:*` | `cloudwatch:PutMetricData` |
+| `eventbridge` | `events:*` | `events:PutEvents` |
+| `tagging` | `tag:*` | `tag:GetResources` |
+| `bedrock-runtime` | `bedrock:*` | `bedrock:InvokeModel` |
+| `apigateway`, `apigatewayv2` | `apigateway:` and the HTTP method | `apigateway:POST` |
+| `opensearch` | `es:ESHttp<Method>` on a domain, `aoss:APIAccessAll` on a Serverless collection | `es:ESHttpDelete` |
+| `execute-api` | `execute-api:Invoke` | `execute-api:Invoke` |
+
+Every other plugin's prefix is its own name. The action is the operation's name except where
+the reference names it otherwise. The renames a policy is most likely to meet are below:
+
+- S3: `HeadObject` and `SelectObjectContent` are `s3:GetObject`; the list operations are
+  `s3:ListBucket`, `s3:ListAllMyBuckets`, `s3:ListBucketVersions` and
+  `s3:ListBucketMultipartUploads`; the multipart and copy operations are `s3:PutObject`. A
+  bucket subresource's actions take the reference's spelling (`s3:PutBucketCORS`,
+  `s3:PutEncryptionConfiguration`, `s3:PutLifecycleConfiguration`,
+  `s3:GetBucketNotification`, `s3:PutBucketPublicAccessBlock`), and its `Delete` is its `Put`.
+  An object request naming `versionId` takes the version action (`s3:GetObjectVersion`,
+  `s3:DeleteObjectVersion` and the rest, listed under the S3 page's
+  [Version permissions](./s3.md#version-permissions)).
+- SQS `SendMessageBatch`, `DeleteMessageBatch` and `ChangeMessageVisibilityBatch`, and SNS
+  `PublishBatch`, are the action they batch.
+- Lambda `Invoke` is `lambda:InvokeFunction`, and `GetLayerVersionByArn` is
+  `lambda:GetLayerVersion`.
+- Timestream `Query` is `timestream:Select`, and AppSync's GraphQL endpoint is
+  `appsync:GraphQL`.
+- Budgets authorizes as two actions, `budgets:ModifyBudget` for a change and
+  `budgets:ViewBudget` for a read.
+
+**An operation AWS authorizes as several actions is allowed only when every one is.**
+`TransactWriteItems` needs the action of each of its items (`dynamodb:PutItem`, `UpdateItem`,
+`DeleteItem`, `ConditionCheckItem`), and `TransactGetItems` needs `dynamodb:GetItem`.
+`ExecuteStatement` and `BatchExecuteStatement` need `dynamodb:PartiQLSelect`, `PartiQLInsert`,
+`PartiQLUpdate` or `PartiQLDelete` by each statement's verb. KMS `ReEncrypt` needs
+`kms:ReEncryptFrom` and `kms:ReEncryptTo`, and CloudFront `CreateDistributionWithTags` needs
+`cloudfront:CreateDistribution` and `cloudfront:TagResource`. A body substrate cannot read, or a
+statement or item whose kind it cannot tell, needs every action the operation can require.
+
+Three parts of this are not modelled. Each of those actions is decided against the request's
+one resource, which for all of them is `*`, and not against its own table or key
+([#1794](https://github.com/scttfrdmn/substrate/issues/1794)); an OpenSearch or `execute-api`
+request is likewise decided against `*` rather than its domain, collection or API
+([#1795](https://github.com/scttfrdmn/substrate/issues/1795)). A request resource of `*` matches
+only a statement granted on `*`, so a statement scoped to an ARN neither allows nor denies these
+requests. And `iam:PassRole` is never evaluated
+([#1796](https://github.com/scttfrdmn/substrate/issues/1796)).
+
+Fault rules, cost keys and the event log keep naming the plugin and the operation
+(`msk/DeleteCluster`), because those are substrate's own vocabulary rather than IAM's.
+
 ## What resource an IAM request is decided against
 
 **An IAM request is authorized against the entity it names**

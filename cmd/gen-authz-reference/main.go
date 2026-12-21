@@ -22,6 +22,14 @@
 // no test may depend on network access. Refreshing the snapshot is a deliberate,
 // human-run step (-fetch), and the diff it produces is the review.
 //
+// # Action names
+//
+// A second, smaller vendored file, emulator/authzref/actions.json, holds only the action
+// names of every other service prefix substrate authorizes a request under ([actionServices]).
+// Nothing is generated from it. It is what lets emulator's tests require every routed
+// operation to resolve to an action AWS publishes, which is the check that catches a plugin
+// authorized under its own registration name rather than AWS's service prefix (#1793).
+//
 // # Usage
 //
 //	go run ./cmd/gen-authz-reference           # regenerate emulator/authz_reference_gen.go
@@ -48,6 +56,25 @@ import (
 // so the only ones whose reference data it needs. Adding a service here is what makes its
 // actions available to a per-operation resource table; nothing else consults the file.
 var services = []string{"autoscaling", "ec2", "elasticloadbalancing", "iam"}
+
+// actionServices are the IAM service prefixes, other than those in [services], that substrate
+// authorizes some plugin's requests under, sorted. Only their action names are vendored, in
+// [actionsFile]; emulator's tests fail when a plugin's prefix is in neither list, which is the
+// prompt to add it here and run `make authz-reference-fetch`.
+var actionServices = []string{
+	"account", "acm", "aoss", "apigateway", "application-autoscaling", "appsync", "athena",
+	"backup", "batch", "bedrock", "budgets", "ce", "cloudformation", "cloudfront", "cloudtrail",
+	"cloudwatch", "codebuild", "codedeploy", "codepipeline", "cognito-identity", "cognito-idp",
+	"config", "dynamodb", "ecr", "ecs", "elasticache", "elasticfilesystem", "emr-serverless", "es",
+	"events", "execute-api", "firehose", "fis", "fsx", "glue", "health", "kafka", "kinesis", "kms",
+	"lambda", "logs", "omics", "organizations", "pricing", "quicksight", "ram", "rds", "redshift",
+	"redshift-data", "route53", "s3", "sagemaker", "scheduler", "secretsmanager",
+	"servicediscovery", "servicequotas", "ses", "sns", "sqs", "ssm", "sso", "states", "sts", "tag",
+	"timestream", "transfer", "wafv2",
+}
+
+// actionsFile is the name, under the data directory, of the action-name snapshot.
+const actionsFile = "actions.json"
 
 // referenceEndpoint is AWS's Service Reference Information endpoint. The index at the
 // root lists every service; the per-service document is the one this tool prunes.
@@ -77,6 +104,20 @@ type action struct {
 type resource struct {
 	Name       string   `json:"Name"`
 	ARNFormats []string `json:"ARNFormats"`
+}
+
+// actionIndex is the action-name snapshot: one entry per service in [actionServices], in
+// that order.
+type actionIndex struct {
+	Services []actionList `json:"Services"`
+}
+
+// actionList is one service's published action names, sorted, and the reference version
+// they were read from.
+type actionList struct {
+	Name    string   `json:"Name"`
+	Version string   `json:"Version"`
+	Actions []string `json:"Actions"`
 }
 
 // rawService is the shape AWS serves, of which this tool keeps a subset. AWS nests an
@@ -123,6 +164,10 @@ func main() {
 
 	svcs, err := load(*dir)
 	if err != nil {
+		fmt.Fprintln(os.Stderr, "gen-authz-reference:", err)
+		os.Exit(1)
+	}
+	if _, err := loadActions(*dir); err != nil {
 		fmt.Fprintln(os.Stderr, "gen-authz-reference:", err)
 		os.Exit(1)
 	}
@@ -182,6 +227,37 @@ func load(dir string) ([]service, error) {
 	return svcs, nil
 }
 
+// loadActions reads and validates the action-name snapshot: it must list exactly
+// [actionServices], in order, each with a version and a sorted, non-empty list of names.
+func loadActions(dir string) (actionIndex, error) {
+	path := filepath.Join(dir, actionsFile)
+	raw, err := os.ReadFile(path) //nolint:gosec // path is built from a constant file name.
+	if err != nil {
+		return actionIndex{}, fmt.Errorf("read %s: %w (run `make authz-reference-fetch` to create it)", path, err)
+	}
+	var idx actionIndex
+	if err := json.Unmarshal(raw, &idx); err != nil {
+		return actionIndex{}, fmt.Errorf("parse %s: %w", path, err)
+	}
+	if len(idx.Services) != len(actionServices) {
+		return actionIndex{}, fmt.Errorf("%s: snapshot lists %d services, want %d (run `make authz-reference-fetch`)",
+			path, len(idx.Services), len(actionServices))
+	}
+	for i, svc := range idx.Services {
+		if svc.Name != actionServices[i] {
+			return actionIndex{}, fmt.Errorf("%s: entry %d names service %q, want %q (run `make authz-reference-fetch`)",
+				path, i, svc.Name, actionServices[i])
+		}
+		if svc.Version == "" || len(svc.Actions) == 0 {
+			return actionIndex{}, fmt.Errorf("%s: %s records no version or no actions", path, svc.Name)
+		}
+		if !sort.StringsAreSorted(svc.Actions) {
+			return actionIndex{}, fmt.Errorf("%s: %s actions are not sorted", path, svc.Name)
+		}
+	}
+	return idx, nil
+}
+
 // refresh downloads each service's document, prunes it and writes it to dir. It is the
 // only part of this tool that touches the network, and it is never run by CI or a test.
 func refresh(dir string) error {
@@ -207,7 +283,41 @@ func refresh(dir string) error {
 		fmt.Printf("fetched %s (%s, %d actions, %d resource types)\n",
 			path, pruned.Version, len(pruned.Actions), len(pruned.Resources))
 	}
+	return refreshActions(client, dir)
+}
+
+// refreshActions downloads every service in [actionServices] and writes their action names
+// to [actionsFile].
+func refreshActions(client *http.Client, dir string) error {
+	idx := actionIndex{Services: make([]actionList, 0, len(actionServices))}
+	for _, name := range actionServices {
+		pruned, err := download(client, fmt.Sprintf(referenceEndpoint, name, name), name)
+		if err != nil {
+			return err
+		}
+		idx.Services = append(idx.Services, actionNames(pruned))
+	}
+	encoded, err := json.MarshalIndent(idx, "", "  ")
+	if err != nil {
+		return fmt.Errorf("encode %s: %w", actionsFile, err)
+	}
+	encoded = append(encoded, '\n')
+	path := filepath.Join(dir, actionsFile)
+	if err := os.WriteFile(path, encoded, 0o644); err != nil { //nolint:gosec // vendored data, world-readable is fine.
+		return fmt.Errorf("write %s: %w", path, err)
+	}
+	fmt.Printf("fetched %s (%d services)\n", path, len(idx.Services))
 	return nil
+}
+
+// actionNames reduces a pruned document to its action names, which [prune] has already
+// sorted.
+func actionNames(svc service) actionList {
+	names := make([]string, len(svc.Actions))
+	for i, a := range svc.Actions {
+		names[i] = a.Name
+	}
+	return actionList{Name: svc.Name, Version: svc.Version, Actions: names}
 }
 
 // download fetches one service document and returns its pruned form, sorted so that a

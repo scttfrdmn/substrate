@@ -205,7 +205,7 @@ func TestCheckAccess_EvaluatesTheRealActionName(t *testing.T) {
 			wantInMsg: "lambda:InvokeFunction",
 		},
 		{
-			// API Gateway v1 is the exception that makes this service-specific: its
+			// API Gateway is the exception that makes this service-specific: its
 			// Service Authorization Reference defines apigateway:GET/POST/PUT/…
 			// and no apigateway:CreateRestApi at all, because permissions map to the
 			// HTTP method used against a management resource. So resolving the
@@ -227,14 +227,24 @@ func TestCheckAccess_EvaluatesTheRealActionName(t *testing.T) {
 			wantInMsg: "apigateway:POST",
 		},
 		{
-			// apigatewayv2 is a different service prefix and does use operation
-			// names, so the two must not be conflated.
-			name:      "an apigatewayv2 policy naming CreateApi allows it",
-			allow:     []string{"apigatewayv2:CreateApi"},
+			// API Gateway v2 authorizes the same way, under the same prefix: the Service
+			// Authorization Reference's Operations table maps CreateApi to apigateway:POST,
+			// and there is no apigatewayv2 prefix at all (#1793).
+			name:      "an apigateway policy naming the verb allows an apigatewayv2 CreateApi",
+			allow:     []string{"apigateway:POST"},
 			method:    "POST",
 			host:      "apigateway.us-east-1.amazonaws.com",
 			path:      "/v2/apis",
 			wantAllow: true,
+		},
+		{
+			name:      "an apigatewayv2 policy naming CreateApi does not grant it",
+			allow:     []string{"apigatewayv2:CreateApi"},
+			method:    "POST",
+			host:      "apigateway.us-east-1.amazonaws.com",
+			path:      "/v2/apis",
+			wantAllow: false,
+			wantInMsg: "apigateway:POST",
 		},
 		{
 			// S3's list operations authorize against the bucket, not the listing:

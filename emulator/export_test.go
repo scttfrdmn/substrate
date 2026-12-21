@@ -125,9 +125,10 @@ func WireModelProtocolsForTest(service string) []string {
 	return out
 }
 
-// ServiceToActionForTest returns the IAM action req authorizes as, by serviceToAction.
+// ServiceToActionForTest returns the first IAM action req authorizes as, by iamActions: the
+// action a refusal of the whole request names.
 func ServiceToActionForTest(req *AWSRequest) string {
-	return serviceToAction(req, req.Service, req.Operation)
+	return iamActions(req, req.Service, req.Operation)[0]
 }
 
 // ExtractAccessKeyFromAuthForTest wraps extractAccessKeyFromAuth for external tests.
@@ -2192,4 +2193,33 @@ func EC2SecurityGroupRuleIDsForTest(sg EC2SecurityGroup) []string {
 func EC2TagSecurityGroupRuleForTest(sg *EC2SecurityGroup, i int, tags []EC2Tag) {
 	key := ec2SecurityGroupRules(*sg)[i].Key
 	ec2SetRuleMeta(sg, key, func(m *EC2SecurityGroupRuleMeta) { m.Tags = tags })
+}
+
+// IAMActionsForTest returns the IAM actions req is decided as, by iamActions.
+func IAMActionsForTest(req *AWSRequest, service, operation string) []string {
+	return iamActions(req, service, operation)
+}
+
+// IAMServicePrefixesForTest returns every plugin in iamServices mapped to the IAM service
+// prefix its actions are published under.
+func IAMServicePrefixesForTest() map[string]string {
+	out := make(map[string]string, len(iamServices))
+	for name, svc := range iamServices {
+		out[name] = svc.prefix
+	}
+	return out
+}
+
+// IAMVerbNamedServicesForTest returns the plugins whose actions are named by HTTP method or
+// are a single fixed action, sorted: their routed operation names are not action names, so
+// a test walking the operation catalog resolves them through a request instead.
+func IAMVerbNamedServicesForTest() []string {
+	var out []string
+	for name, svc := range iamServices {
+		if svc.form != iamActionPerOperation {
+			out = append(out, name)
+		}
+	}
+	sort.Strings(out)
+	return out
 }

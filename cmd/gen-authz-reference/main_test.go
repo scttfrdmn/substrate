@@ -2,10 +2,12 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"testing"
 )
@@ -293,4 +295,136 @@ func TestDownload_PrunesWhatItFetchesAndRefusesWhatItCannotUse(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestActionServices_SortedAndDisjoint keeps the action-name list reviewable and its snapshot
+// unambiguous: a prefix vendored in full is not vendored again by name.
+func TestActionServices_SortedAndDisjoint(t *testing.T) {
+	if !sort.StringsAreSorted(actionServices) {
+		t.Errorf("actionServices is not sorted")
+	}
+	full := make(map[string]bool, len(services))
+	for _, s := range services {
+		full[s] = true
+	}
+	seen := make(map[string]bool, len(actionServices))
+	for _, s := range actionServices {
+		if full[s] {
+			t.Errorf("%s is in both services and actionServices", s)
+		}
+		if seen[s] {
+			t.Errorf("%s is listed twice", s)
+		}
+		seen[s] = true
+	}
+}
+
+// TestLoadActions_RefusesASnapshotItCannotTrust covers each refusal of the action-name
+// snapshot, which -check runs offline.
+func TestLoadActions_RefusesASnapshotItCannotTrust(t *testing.T) {
+	entry := func(name string, actions ...string) actionList {
+		return actionList{Name: name, Version: "v1.0", Actions: actions}
+	}
+	good := make([]actionList, len(actionServices))
+	for i, name := range actionServices {
+		good[i] = entry(name, "A", "B")
+	}
+	replace := func(i int, l actionList) []actionList {
+		out := append([]actionList(nil), good...)
+		out[i] = l
+		return out
+	}
+
+	tests := []struct {
+		name    string
+		body    string
+		entries []actionList
+		wantErr string
+	}{
+		{name: "a snapshot that is not there", wantErr: "make authz-reference-fetch"},
+		{name: "a snapshot that is not JSON", body: "{", wantErr: "parse"},
+		{name: "a snapshot missing a service", entries: good[1:], wantErr: "lists"},
+		{name: "a snapshot naming another service", entries: replace(0, entry("zzz", "A")), wantErr: `names service "zzz"`},
+		{name: "a service with no actions", entries: replace(1, entry(actionServices[1])), wantErr: "no actions"},
+		{name: "a service with no version", entries: replace(2, actionList{Name: actionServices[2], Actions: []string{"A"}}),
+			wantErr: "no version"},
+		{name: "a service whose actions are unsorted", entries: replace(3, entry(actionServices[3], "B", "A")),
+			wantErr: "not sorted"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			body := tt.body
+			if tt.entries != nil {
+				raw, err := json.Marshal(actionIndex{Services: tt.entries})
+				if err != nil {
+					t.Fatal(err)
+				}
+				body = string(raw)
+			}
+			if body != "" {
+				if err := os.WriteFile(filepath.Join(dir, actionsFile), []byte(body), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			_, err := loadActions(dir)
+			if err == nil {
+				t.Fatalf("loadActions accepted %s", tt.name)
+			}
+			if !strings.Contains(err.Error(), tt.wantErr) {
+				t.Errorf("loadActions error is %q, want it to mention %q", err, tt.wantErr)
+			}
+		})
+	}
+}
+
+// TestLoadActions_ReadsTheCommittedSnapshot is -check's validation, against the data in the
+// repository.
+func TestLoadActions_ReadsTheCommittedSnapshot(t *testing.T) {
+	idx, err := loadActions(filepath.Join("..", "..", "emulator", "authzref"))
+	if err != nil {
+		t.Fatalf("loadActions: %v", err)
+	}
+	if len(idx.Services) != len(actionServices) {
+		t.Fatalf("loaded %d services, want %d", len(idx.Services), len(actionServices))
+	}
+}
+
+// TestRefreshActions_WritesTheNamesOfEveryService exercises the action-name fetch against a
+// local server standing in for the reference endpoint.
+func TestRefreshActions_WritesTheNamesOfEveryService(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// /v1/{service}/{service}.json
+		parts := strings.Split(strings.TrimPrefix(r.URL.Path, "/"), "/")
+		name := parts[len(parts)-2]
+		_, _ = w.Write([]byte(`{"Name":"` + name + `","Version":"v9","Actions":[{"Name":"Zed"},{"Name":"Alpha"}]}`))
+	}))
+	defer srv.Close()
+
+	client := srv.Client()
+	client.Transport = rewriteTo(srv.URL)
+	dir := t.TempDir()
+	if err := refreshActions(client, dir); err != nil {
+		t.Fatalf("refreshActions: %v", err)
+	}
+	idx, err := loadActions(dir)
+	if err != nil {
+		t.Fatalf("loadActions: %v", err)
+	}
+	if got := idx.Services[0]; got.Version != "v9" || len(got.Actions) != 2 || got.Actions[0] != "Alpha" {
+		t.Errorf("first entry is %+v, want v9 [Alpha Zed]", got)
+	}
+}
+
+// rewriteTo is a transport sending every request to base, keeping its path.
+type rewriteTo string
+
+// RoundTrip implements http.RoundTripper.
+func (base rewriteTo) RoundTrip(r *http.Request) (*http.Response, error) {
+	u := string(base) + r.URL.Path
+	req, err := http.NewRequestWithContext(r.Context(), r.Method, u, nil)
+	if err != nil {
+		return nil, err
+	}
+	return http.DefaultTransport.RoundTrip(req)
 }

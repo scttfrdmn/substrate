@@ -22,6 +22,12 @@ appears beside the plugin in the registration table is a label used only to
 interpolate into an initialization error message. It is not an alias, it never
 reaches routing, and addressing it gets `ServiceNotAvailable` at 501.
 
+**Every request is authorized as `execute-api:Invoke`**, whatever its method and path
+([#1793](https://github.com/scttfrdmn/substrate/issues/1793)). The resource is `*`, not the
+`arn:aws:execute-api:{region}:{account}:{api-id}/{stage}/{method}/{path}` ARN a policy on AWS
+would scope it with, so a statement must grant it on `*` to match
+([#1795](https://github.com/scttfrdmn/substrate/issues/1795)).
+
 ## What a request does
 
 | Step | Result |
