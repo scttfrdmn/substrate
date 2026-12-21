@@ -329,17 +329,23 @@ func (p *EKSPlugin) createCluster(reqCtx *RequestContext, req *AWSRequest) (*AWS
 		return nil, err
 	}
 	c.VpcConfig.ClusterSecurityGroupID = sgID
-	if err := eksPutRecord(ctx, p.state, eksClusterPrefix+scope+"/"+c.Name, c); err != nil {
+	key := eksClusterPrefix + scope + "/" + c.Name
+	if err := eksPutRecord(ctx, p.state, key, c); err != nil {
 		return nil, errors.Join(err, p.deleteClusterSG(reqCtx, sgID))
+	}
+	// A failure past this point removes what the create wrote: the record, the creator's entry and
+	// the cluster security group ([EKSPlugin.removeClusterChildren]).
+	undo := func(err error) error {
+		return errors.Join(err, p.removeClusterChildren(reqCtx, &c), p.state.Delete(ctx, eksNamespace, key))
 	}
 	if bootstrap && mode != "CONFIG_MAP" {
 		if err := p.bootstrapCreatorEntry(reqCtx, &c); err != nil {
-			return nil, err
+			return nil, undo(err)
 		}
 	}
 	obs, err := eksObserve(p, eksClusterProgressions, c.Name, c.Status, c.Transition, false)
 	if err != nil {
-		return nil, err
+		return nil, undo(err)
 	}
 	return eksJSONResponse(map[string]any{"cluster": eksClusterWire(&c, obs)})
 }
