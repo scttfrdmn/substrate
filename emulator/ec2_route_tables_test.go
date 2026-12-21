@@ -185,8 +185,9 @@ func TestEC2_DescribeRouteTables_EveryFilterIsEvaluated(t *testing.T) {
 		"EgressOnlyInternetGatewayId": "eigw-0123456789abcdef0"})
 	ec2OK(t, ts, map[string]string{"Action": "CreateRoute", "RouteTableId": empty, "DestinationPrefixListId": "pl-63a5400a",
 		"TransitGatewayId": "tgw-0123456789abcdef0"})
+	pcx := ec2CreatePeeringID(t, ts, vpcID, "10.99.0.0/16")
 	ec2OK(t, ts, map[string]string{"Action": "CreateRoute", "RouteTableId": empty, "DestinationCidrBlock": "10.99.0.0/16",
-		"VpcPeeringConnectionId": "pcx-0123456789abcdef0"})
+		"VpcPeeringConnectionId": pcx})
 	instance := ec2RunInstanceIDs(t, ts, map[string]string{
 		"Action": "RunInstances", "ImageId": ec2TestImage, "MinCount": "1", "MaxCount": "1",
 	})[0]
@@ -237,7 +238,7 @@ func TestEC2_DescribeRouteTables_EveryFilterIsEvaluated(t *testing.T) {
 		{"route.origin CreateRouteTable", inVPC("route.origin", "CreateRouteTable"), sorted(main, public, edge, empty)},
 		{"route.state blackhole", inVPC("route.state", "blackhole"), []string{edge}},
 		{"route.transit-gateway-id", inVPC("route.transit-gateway-id", "tgw-0123456789abcdef0"), []string{empty}},
-		{"route.vpc-peering-connection-id", inVPC("route.vpc-peering-connection-id", "pcx-0123456789abcdef0"), []string{empty}},
+		{"route.vpc-peering-connection-id", inVPC("route.vpc-peering-connection-id", pcx), []string{empty}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			assert.Equal(t, tc.want, ec2RouteTableIDsFor(t, ts, tc.params))

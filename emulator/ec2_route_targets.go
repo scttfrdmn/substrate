@@ -180,11 +180,12 @@ func ec2ParseRouteTarget(params map[string]string, localTarget bool) (EC2Route, 
 
 // resolveRouteTarget refuses a target naming a resource substrate stores that does not exist,
 // with that resource's NotFound code: an internet gateway (InvalidGatewayID.NotFound, see
-// [ec2RouteGatewayIDKind]), a NAT gateway or an instance.
+// [ec2RouteGatewayIDKind]), a NAT gateway, an instance or a VPC peering connection
+// ([EC2Plugin.vpcPeeringRouteState]).
 //
 // The other targets are stored unresolved, because substrate holds no record of their type:
-// a virtual private gateway (a GatewayId that is not igw-), a transit gateway, a VPC peering
-// connection, an egress-only internet gateway, a VPC endpoint, a carrier or local gateway, a core
+// a virtual private gateway (a GatewayId that is not igw-), a transit gateway, an egress-only
+// internet gateway, a VPC endpoint, a carrier or local gateway, a core
 // network or an ODB network. NetworkInterfaceId is in that list too until substrate models
 // network interfaces as their own records (#1522).
 //
@@ -243,6 +244,8 @@ func (p *EC2Plugin) resolveRouteTarget(reqCtx *RequestContext, route EC2Route) (
 			return ec2RouteBlackhole, nil
 		}
 		return ec2RouteActive, nil
+	case route.VpcPeeringConnectionID != "":
+		return p.vpcPeeringRouteState(reqCtx, route.VpcPeeringConnectionID)
 	default:
 		return ec2RouteActive, nil
 	}

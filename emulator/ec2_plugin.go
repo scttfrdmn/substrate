@@ -303,6 +303,19 @@ func (p *EC2Plugin) HandleRequest(ctx *RequestContext, req *AWSRequest) (resp *A
 		return p.describeNatGateways(ctx, req)
 	case "DeleteNatGateway":
 		return p.deleteNatGateway(ctx, req)
+	// VPC peering operations (#1719)
+	case "CreateVpcPeeringConnection":
+		return p.createVpcPeeringConnection(ctx, req)
+	case "AcceptVpcPeeringConnection":
+		return p.acceptVpcPeeringConnection(ctx, req)
+	case "RejectVpcPeeringConnection":
+		return p.rejectVpcPeeringConnection(ctx, req)
+	case "DeleteVpcPeeringConnection":
+		return p.deleteVpcPeeringConnection(ctx, req)
+	case "DescribeVpcPeeringConnections":
+		return p.describeVpcPeeringConnections(ctx, req)
+	case "ModifyVpcPeeringConnectionOptions":
+		return p.modifyVpcPeeringConnectionOptions(ctx, req)
 	// Region operations
 	case "DescribeRegions":
 		return p.describeRegions(ctx, req)
@@ -2443,6 +2456,9 @@ func (p *EC2Plugin) deleteVPC(reqCtx *RequestContext, req *AWSRequest) (*AWSResp
 	if held {
 		return nil, ec2DependencyViolationError()
 	}
+	if err := p.deleteVPCPeeringConnections(context.Background(), reqCtx, vpcID); err != nil {
+		return nil, err
+	}
 	for _, k := range owned {
 		if err := p.state.Delete(context.Background(), ec2Namespace, k); err != nil {
 			return nil, fmt.Errorf("ec2 deleteVpc %s: %w", k, err)
@@ -4057,6 +4073,12 @@ func ec2TaggableResource(state StateManager, reqCtx *RequestContext, id string) 
 		return ec2Taggable{
 			stateKey: ec2KeyPairStateKey(acct, region, name),
 			arnType:  "key-pair", arnID: name,
+		}, true
+	case strings.HasPrefix(id, "pcx-"):
+		// A VPC peering connection's tags are per side: the caller's copy is the one tagged.
+		return ec2Taggable{
+			stateKey: ec2VpcPeeringKey(acct, region, id),
+			arnType:  ec2VpcPeeringResourceType, arnID: id,
 		}, true
 	default:
 		return ec2Taggable{}, false

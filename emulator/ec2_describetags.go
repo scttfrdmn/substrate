@@ -42,9 +42,8 @@ func ec2StatePrefix(namespace, accountID, region string) string {
 
 // ec2StateKeyTail returns the last path segment of an EC2 state key.
 //
-// For seventeen of the nineteen namespaces in [ec2TagScanTargets] that segment is the
-// resource's own ID, which is both what a caller passes to CreateTags and what AWS's
-// TagDescription reports. For the other two it is the resource's *name* — a placement group
+// For every namespace in [ec2TagScanTargets] but two, that segment is the resource's own ID,
+// which is both what a caller passes to CreateTags and what AWS's TagDescription reports. For the other two it is the resource's *name* — a placement group
 // and a key pair are keyed by name — which is why [ec2TagScanTarget.idMember] exists and why
 // this function is named for what it returns rather than for what it usually means.
 func ec2StateKeyTail(key string) string {
@@ -108,6 +107,7 @@ func ec2TagScanTargets() []ec2TagScanTarget {
 		{namespace: "volume", resourceType: "volume"},
 		{namespace: "vpc", resourceType: "vpc"},
 		{namespace: "flowlog", resourceType: "vpc-flow-log"},
+		{namespace: "pcx", resourceType: ec2VpcPeeringResourceType},
 	}
 }
 

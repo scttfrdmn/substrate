@@ -108,6 +108,13 @@ var (
 		Prefix: "nat-", NotFound: "InvalidNatGatewayID.NotFound",
 		Malformed: "NatGatewayMalformed", Noun: "NAT gateway",
 	}
+	// The client-error table spells the NotFound code with "ID" and the Malformed one with
+	// "Id". The noun is EC2's observed "The vpcPeeringConnection ID 'pcx-…' does not exist"
+	// (hashicorp/terraform-provider-aws#30423).
+	ec2VpcPeeringConnectionIDKind = ec2IDKind{
+		Prefix: "pcx-", NotFound: "InvalidVpcPeeringConnectionID.NotFound",
+		Malformed: "InvalidVpcPeeringConnectionId.Malformed", Noun: "vpcPeeringConnection",
+	}
 )
 
 // wellFormed reports whether id has the kind's prefix followed by a non-empty

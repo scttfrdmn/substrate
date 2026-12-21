@@ -196,6 +196,8 @@ emulator/ec2_types.go	EC2VPC	Region	region
 emulator/ec2_types.go	EC2Volume	AccountID	account_id
 emulator/ec2_types.go	EC2Volume	EverTagged	ever_tagged,omitempty
 emulator/ec2_types.go	EC2Volume	Region	region
+emulator/ec2_vpc_peering.go	EC2VpcPeeringConnection	CreatedAt	created_at
+emulator/ec2_vpc_peering.go	EC2VpcPeeringSide	Region	region
 emulator/ecr_pull_through.go	ecrValidationSeed	AccountID	accountId,omitempty
 emulator/ecr_pull_through.go	ecrValidationSeed	Region	region,omitempty
 emulator/ecr_types.go	ECRPullThroughCacheRule	AccountID	AccountID

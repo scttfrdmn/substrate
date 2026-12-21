@@ -159,7 +159,7 @@ func TestAuthzReference_KnowsEveryEC2TypeSubstrateResolves(t *testing.T) {
 		"eipalloc-0123456789abcdef0", "nat-0123456789abcdef0", "vol-0123456789abcdef0",
 		"snap-0123456789abcdef0", "ami-0123456789abcdef0", "lt-0123456789abcdef0",
 		"fleet-12a34b56-7cd8-90ef-1234-567890abcdef", "pg-0123456789abcdef0",
-		"key-0123456789abcdef0",
+		"key-0123456789abcdef0", "pcx-0123456789abcdef0",
 	}
 
 	seen := make(map[string]bool, len(ids))
@@ -174,7 +174,7 @@ func TestAuthzReference_KnowsEveryEC2TypeSubstrateResolves(t *testing.T) {
 				"the #762 gate compares these by string, so a mismatch widens every operation "+
 				"naming it to *", id, arnType)
 	}
-	assert.Len(t, seen, 15, "the resolver has fifteen types; add the new one's ID above")
+	assert.Len(t, seen, len(ids), "every ID above names its own type; add the new type's ID above")
 }
 
 // TestAuthzReference_AgreesWithTheOperationsTheGateWillDecide guards the operations #762's

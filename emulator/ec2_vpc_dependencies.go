@@ -257,7 +257,9 @@ func ec2ScanRecords[T any](ctx context.Context, state StateManager, prefix strin
 // A dependent is a subnet, an attached internet gateway, a security group other than the
 // default one ([ec2IsDefaultSecurityGroup]), a route table that is not the main one, a network
 // ACL that is not the default one, a NAT
-// gateway not yet deleted, a stored network interface, or an instance not yet terminated. A NAT gateway answers `deleted` and an instance `terminated` for a
+// gateway not yet deleted, a stored network interface, an instance not yet terminated, or a VPC
+// peering request to the VPC from another account that is still pending
+// ([EC2Plugin.vpcPeeringHoldsVPC]). A NAT gateway answers `deleted` and an instance `terminated` for a
 // while after their deletes, in AWS as here, and neither holds the VPC.
 func (p *EC2Plugin) vpcDependents(reqCtx *RequestContext, vpcID string) (bool, []string, error) {
 	ctx := context.Background()
@@ -326,5 +328,9 @@ func (p *EC2Plugin) vpcDependents(reqCtx *RequestContext, vpcID string) (bool, [
 	}); err != nil {
 		return false, owned, fmt.Errorf("ec2 deleteVpc network interfaces: %w", err)
 	}
-	return held, owned, nil
+	pcxHeld, err := p.vpcPeeringHoldsVPC(ctx, reqCtx, vpcID)
+	if err != nil {
+		return false, owned, err
+	}
+	return held || pcxHeld, owned, nil
 }

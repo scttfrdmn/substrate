@@ -223,6 +223,10 @@ var schedQueryModel = map[string]map[string]map[string]schedQueryHint{ //nolint:
 			"TagSpecifications":        {Name: "TagSpecification"},
 			"TagSpecifications[].Tags": {Name: "Tag"},
 		},
+		"CreateVpcPeeringConnection": {
+			"TagSpecifications":        {Name: "TagSpecification"},
+			"TagSpecifications[].Tags": {Name: "Tag"},
+		},
 		"DeleteFleets": {
 			"FleetIds": {Name: "FleetId"},
 		},
@@ -395,6 +399,11 @@ var schedQueryModel = map[string]map[string]map[string]schedQueryHint{ //nolint:
 			"Filters":          {Name: "Filter"},
 			"Filters[].Values": {Name: "Value"},
 			"VolumeIds":        {Name: "VolumeId"},
+		},
+		"DescribeVpcPeeringConnections": {
+			"Filters":                 {Name: "Filter"},
+			"Filters[].Values":        {Name: "Value"},
+			"VpcPeeringConnectionIds": {Name: "VpcPeeringConnectionId"},
 		},
 		"DescribeVpcs": {
 			"Filters":          {Name: "Filter"},

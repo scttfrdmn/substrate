@@ -118,6 +118,12 @@ generated — so a new `case` in the switch has to be given a row by hand.
 | CreateNatGateway | `SubnetId` is required and checked ([Explicit resource IDs](#explicit-resource-ids)), and the VPC is taken from the subnet rather than the request. `TagSpecification.N` scoped to `natgateway`, validated [before the gateway is written](#a-tagged-create-is-authorized-twice). `ConnectivityType` defaults to `public`. A named `AllocationId` that resolves to no Elastic IP is `InvalidAllocationID.NotFound` (#1188). `PrivateIpAddress` is honored, and without it the gateway takes the subnet's next free address, through the [subnet's allocator](#private-ip-addresses); a deleted gateway releases it. `ClientToken` is echoed as `clientToken` and makes the create idempotent — see [Seeding a NAT gateway progression](#seeding-a-nat-gateway-progression). `state` is `available` unless a seed is in place, in which case the gateway is born `pending`. `networkInterfaceId` is not answered: no network interface is modeled |
 | DescribeNatGateways | [Explicit resource IDs](#explicit-resource-ids); **all six** filters, and [filter names are checked](#one-rule-for-an-unrecognized-filter-name); reports `tagSet` when the gateway carries tags ([#1736](https://github.com/scttfrdmn/substrate/issues/1736)). Paginates on `MaxResults`/`NextToken`, over the published 5–1000 range — see [One offset paginator, shared](#one-offset-paginator-shared). `state` is what the [seeded progression](#seeding-a-nat-gateway-progression) reports, taken before the filters run, and a `failed` gateway carries `failureCode` and `failureMessage` |
 | DeleteNatGateway | `NatGatewayId` is required and checked ([Explicit resource IDs](#explicit-resource-ids)). The answer is `natGatewayId` alone, as published; the `state` element substrate used to add is on no page. The record settles `deleted` and is kept, so `DescribeNatGateways` keeps reporting it — as AWS does, though AWS stops after about an hour and substrate reports it for the life of the store. A seed's count reports `deleting` first ([Seeding a NAT gateway progression](#seeding-a-nat-gateway-progression)). A second delete answers again rather than refusing |
+| CreateVpcPeeringConnection | `VpcId` and `PeerVpcId` are required, and `VpcId` must name a VPC of the caller's. `PeerOwnerId` and `PeerRegion` default to the caller's account and Region, so a connection may cross both. The connection is born `pending-acceptance` with a 7-day `expirationTime`; an accepter VPC that does not exist, or whose CIDR block overlaps the requester's, makes it `failed`. A live connection already joining the two VPCs is `VpcPeeringConnectionAlreadyExists`. `TagSpecification.N` scoped to `vpc-peering-connection` tags the requester's copy; `RequesterPeeringConnectionOptions` takes the two multipath members — see [VPC peering connections](#vpc-peering-connections) |
+| AcceptVpcPeeringConnection | Only the accepter, in its account and Region, accepts: another caller is `OperationNotPermitted`, and a connection not `pending-acceptance` is `InvalidStateTransition`. The connection becomes `active`, renders the accepter's CIDR block, and allows multipath resilience for the accepter when the requester allows it ([VPC peering connections](#vpc-peering-connections)) |
+| RejectVpcPeeringConnection | The accepter rejects a `pending-acceptance` request; the answer is `return` alone. Another caller is `OperationNotPermitted`, another state `InvalidStateTransition` ([VPC peering connections](#vpc-peering-connections)) |
+| DeleteVpcPeeringConnection | Either side deletes an `active` connection, and the requester a `pending-acceptance` one; the accepter of a pending request is `OperationNotPermitted`, and any other state `InvalidStateTransition` / "Invalid state transition for pcx-…, attempted to transition from … to deleting". The answer is `return` alone ([VPC peering connections](#vpc-peering-connections)) |
+| DescribeVpcPeeringConnections | The connections the caller sees in its account and Region, by [explicit resource IDs](#explicit-resource-ids); **all eleven** filters and `tag:<key>`, and [filter names are checked](#one-rule-for-an-unrecognized-filter-name). Paginates on `MaxResults`/`NextToken` over the published 5–1000 range. `status` is what the [seeded progression](#seeding-a-vpc-peering-progression) reports, and a finished connection is left out once its lifecycle visibility ends ([VPC peering connections](#vpc-peering-connections)) |
+| ModifyVpcPeeringConnectionOptions | An `active` connection only, else `OperationNotPermitted` / "Peering pcx-… is not active. Peering options can be added only to active peerings.". Each side's options are modified by its own owner in its own Region. Allowing DNS resolution needs DNS hostnames on both VPCs (`InvalidVpcPeeringConnectionState.DnsHostnamesDisabled`). The answer echoes the members the request set ([VPC peering connections](#vpc-peering-connections)) |
 | CreateKeyPair | `KeyName` is required (`MissingParameter`), and a name already held answers `InvalidKeyPair.Duplicate`/400. `TagSpecification.N` scoped to `key-pair`; `tagSet` is [omitted rather than empty](#an-untagged-resource-omits-tagset) for an untagged key. `KeyType` is `rsa` (the default) or `ed25519`, anything else `InvalidParameterValue`, and the key is that type (#1296): a 2048-bit RSA key as the PKCS#1 `RSA PRIVATE KEY` PEM the page publishes, fingerprinted as the colon-separated SHA-1 digest of its DER (PKCS#8) private key; or an ed25519 key in OpenSSH format, fingerprinted as the base64 SHA-256 digest of its public key. The material is [derived from the request ID](/reference/concepts/seeds-and-replay#an-identifier-a-replay-mints-is-the-one-it-recorded), so a replay answers the same key. `KeyName` is up to 255 ASCII characters, as published, and anything longer or non-ASCII is `InvalidParameterValue`. `KeyFormat` is read: `pem` (the default) is answered, and `ppk` is `InvalidParameterValue` — substrate does not generate PuTTY keys — as is any other value. The response does not render `keyType`, which this operation's Response Elements do not publish ([#1190](https://github.com/scttfrdmn/substrate/issues/1190)); `DescribeKeyPairs` reports it. The published 5,000-per-Region quota is not enforced |
 | ImportKeyPair | `KeyName` and `PublicKeyMaterial` are both required, a duplicate name answers `InvalidKeyPair.Duplicate`, and `KeyName` is held to CreateKeyPair's 255-ASCII-character bound. The material is base64-decoded, falling back to the raw text when it is not base64, and **parsed** ([#1190](https://github.com/scttfrdmn/substrate/issues/1190)): an RSA or ED25519 key in the OpenSSH public key format, or an RSA key as base64 DER or an RFC 4716 file — the User Guide's supported formats. Anything else, ECDSA and DSA keys included, is `InvalidKeyPair.Format`, as is an RSA key that is not one of the "Supported lengths: 1024, 2048, and 4096". An ED25519 key's fingerprint is the base64 SHA-256 digest of its public key, CreateKeyPair's rule; an RSA key's is the colon-separated MD5 of its DER public key — see [Key pair fingerprints](#key-pair-fingerprints). `TagSpecification.N` scoped to `key-pair`; no `keyMaterial` and no `keyType` are returned, matching the published Response Elements |
 | DescribeKeyPairs | `KeyName.N` and `KeyPairId.N` [union](#twelve-describes-gained-filters) and **narrow rather than assert**: an unknown name or ID is an empty answer where AWS publishes `InvalidKeyPair.NotFound` — one of the five selector families whose assertion is [unimplemented rather than declined](#which-selectors-assert-existence). **All five** filters are evaluated, and [filter names are checked](#one-rule-for-an-unrecognized-filter-name). Reports `keyPairId`, `keyName`, `keyFingerprint`, `keyType`, `createTime` and `tagSet`. No pagination, matching AWS, which publishes none |
@@ -214,6 +220,7 @@ one is refused on its neighbour — `tag:<key>` most conspicuously (see below).
 | DescribeSpotInstanceRequests | `availability-zone-group`, `create-time`, `fault-code`, `fault-message`, `instance-id`, `launch-group`, `launch.group-id`, `launch.image-id`, `launch.instance-type`, `launch.key-name`, `launched-availability-zone`, `network-interface.subnet-id`, `product-description`, `spot-instance-request-id`, `spot-price`, `state`, `status-code`, `status-message`, `tag-key`, `tag:<key>`, `type`, `valid-until` | the five `launch.block-device-mapping.*` filters, `launch.group-name`, `launch.kernel-id`, `launch.monitoring-enabled`, `launch.ramdisk-id`, `launched-availability-zone-id`, the other seven `network-interface.*` filters, and `valid-from` |
 | DescribeRouteTables | the five `association.*` filters, `owner-id`, `route-table-id`, the eleven `route.*` filters, `tag-key`, `tag:<key>`, `vpc-id` — **all twenty** (#1736) | — |
 | DescribeNatGateways | `nat-gateway-id`, `state`, `subnet-id`, `tag-key`, `tag:<key>`, `vpc-id` — **all six** (#1736) | — |
+| DescribeVpcPeeringConnections | the three `accepter-vpc-info.*` and three `requester-vpc-info.*` filters, `expiration-time`, `status-code`, `status-message`, `tag-key`, `tag:<key>`, `vpc-peering-connection-id` — **all twelve** (#1719) | — |
 | DescribeFleets | `activity-status`, `fleet-state`, `type` | `excess-capacity-termination-policy`, `replace-unhealthy-instances` |
 | DescribeCapacityReservations | `availability-zone`, `end-date`, `end-date-type`, `instance-match-criteria`, `instance-platform`, `instance-type`, `outpost-arn`, `owner-id`, `placement-group-arn`, `start-date`, `state`, `tenancy` — **all twelve** | — |
 | DescribeInstanceTypeOfferings | `instance-type`, `location` (both with [wildcards](#wildcards-in-filter-values)) | — |
@@ -1215,13 +1222,19 @@ route tables stayed listed, so a teardown in the wrong order passed here and fai
 | a NAT gateway | its state is not `deleted` |
 | a network interface | it exists, attached or not |
 | an instance | its state is not `terminated` |
+| a VPC peering request to it from another account | it is `pending-acceptance` ([#1719](https://github.com/scttfrdmn/substrate/issues/1719)) |
 
 Any of them is `DependencyViolation` / "The specified object has dependent resources." — the
 client-error table's gloss — and nothing is written. Once none remains the VPC is deleted, and its
 `default` security group, main route table and default network ACL with it, along with its flow
 logs: "flow logs for deleted VPCs are eventually automatically removed". Dependents substrate does not store as
-records of their own — VPC endpoints, peering connections, egress-only gateways — cannot hold a
-VPC here.
+records of their own — VPC endpoints, egress-only gateways — cannot hold a VPC here.
+
+A VPC peering connection follows the VPC Peering Guide's "Delete a VPC peering connection": "You
+cannot delete a VPC for which you have a pending-acceptance request from a VPC in another account.
+You must first reject the VPC peering connection request." A VPC's other live connections go with
+it — an active one, and a request it made that is not yet accepted — reported `deleted` by the
+account that deleted the VPC.
 
 **Every VPC has a `default` security group.** `CreateVpc` writes one alongside the main route
 table, as the VPC User Guide describes — "Your default VPCs and any VPCs that you create come with a
@@ -1425,7 +1438,7 @@ stores and renders each under its own `Route` element:
 | `InstanceId` | `instanceId`, with `instanceOwnerId` | yes, as `InvalidInstanceID.NotFound` |
 | `NetworkInterfaceId` | `networkInterfaceId` | no |
 | `TransitGatewayId` | `transitGatewayId` | no |
-| `VpcPeeringConnectionId` | `vpcPeeringConnectionId` | no |
+| `VpcPeeringConnectionId` | `vpcPeeringConnectionId` | yes, as `InvalidVpcPeeringConnectionID.NotFound` ([#1719](https://github.com/scttfrdmn/substrate/issues/1719)) |
 | `EgressOnlyInternetGatewayId` | `egressOnlyInternetGatewayId` | no |
 | `LocalGatewayId` | `localGatewayId` | no |
 | `CarrierGatewayId` | `carrierGatewayId` | no |
@@ -1437,8 +1450,10 @@ A target substrate does not store is recorded as sent. A target that does not ex
 with its NotFound code. A target that exists but cannot carry traffic is stored `blackhole`, which
 is how `API_Route` defines the state — a target that "isn't available (for example, the specified
 gateway isn't attached to the VPC, or the specified NAT instance has been terminated)": a NAT
-gateway that is `deleted` or `failed`, or an instance that is `shutting-down` or `terminated`.
-Every other route is `active`. The state is decided when the route is written, by `CreateRoute` or
+gateway that is `deleted` or `failed`, an instance that is `shutting-down` or `terminated`, or a
+VPC peering connection that is `deleting`, `deleted`, `rejected`, `failed` or `expired`. A route to
+a connection still `pending-acceptance` is `active`, substrate's reading: the state is fixed when the
+route is written, and the accept makes the connection available. Every other route is `active`. The state is decided when the route is written, by `CreateRoute` or
 `ReplaceRoute`; a route is not moved to `blackhole` when its target is later deleted
 ([#1552](https://github.com/scttfrdmn/substrate/issues/1552)).
 
@@ -1538,6 +1553,83 @@ detaching or deleting a gateway with an edge association, `DisassociateRouteTabl
 association or the main one, `ReplaceRouteTableAssociation` moving an association to another VPC's
 table, and `DeleteRouteTable` on an associated table all succeeded before. A table created by `CreateRouteTable` now holds its
 VPC's local route, as AWS's does, so its `routeSet` is never empty and every route renders `origin`.
+
+## VPC peering connections
+
+**A connection joins a requester VPC to an accepter VPC in any account and Region**
+([#1719](https://github.com/scttfrdmn/substrate/issues/1719)). `CreateVpcPeeringConnection` takes
+`PeerOwnerId` and `PeerRegion`, each defaulting to the caller's, and each side sees the connection
+in its own account and Region: the requester where it made the request, the accepter where its VPC
+is. A caller in the accepter's account but another Region does not see it. Substrate stores one
+copy per side, and every state change writes both.
+
+**Tags are per side.** "Any tags that you create for your VPC peering connection are only applied in
+the account or Region in which you create them" (VPC Peering Guide, VPC peering limitations). The
+create's `TagSpecification.N` tags the requester's copy, and `CreateTags`, `DeleteTags` and
+`DescribeTags` act on the caller's copy, under the resource type `vpc-peering-connection`.
+
+**Lifecycle.** A request is born `pending-acceptance` and "expires after 7 days"
+(`API_CreateVpcPeeringConnection`): `expirationTime` is the simulated clock at the create plus seven
+days, and a request observed at or past it reports `expired`. `AcceptVpcPeeringConnection` makes it
+`active`, `RejectVpcPeeringConnection` `rejected` and `DeleteVpcPeeringConnection` `deleted`. A
+request whose accepter VPC does not exist, or whose CIDR blocks overlap — "the VPC peering
+connection has a status of failed" — is `failed` from the start. The transitional states,
+`initiating-request`, `provisioning` and `deleting`, are reported only under a
+[seed](#seeding-a-vpc-peering-progression). Who may do what:
+
+| Operation | Allowed caller | Allowed state | Otherwise |
+|---|---|---|---|
+| Accept | the accepter, in the accepter's Region | `pending-acceptance` | `OperationNotPermitted`; `InvalidStateTransition` |
+| Reject | the accepter | `pending-acceptance` | `OperationNotPermitted`; `InvalidStateTransition` |
+| Delete | either side when `active`; the requester when `pending-acceptance` | those two | `OperationNotPermitted`; `InvalidStateTransition` |
+| Modify options | each side's owner, for its own side, in its own Region | `active` | `OperationNotPermitted` |
+
+**A finished connection stays visible for the guide's period**, then answers as if it did not exist
+— `InvalidVpcPeeringConnectionID.NotFound` / "The vpcPeeringConnection ID 'pcx-…' does not exist",
+and left out of `DescribeVpcPeeringConnections`. From the VPC Peering Guide's lifecycle: a `failed`
+connection is visible to the requester only, for 2 hours; an `expired` one to both for 2 days; a
+`rejected` one for 2 days to the requester and 2 hours to the accepter; a `deleted` one for 2 hours
+to the party that deleted it and 2 days to the other. Within one account a rejected or deleted
+connection is visible for 2 hours. A connection still live between two VPCs, either way round, makes
+a second request between them `VpcPeeringConnectionAlreadyExists` / "A VPC peering connection
+between the VPCs already exists.", the client-error table's gloss.
+
+**What a connection renders.** `requesterVpcInfo` carries the requester's `cidrBlock` and
+`cidrBlockSet` from the create on, as every sample does; `accepterVpcInfo` carries the accepter's
+once accepted — "CIDR block information is only returned when describing an active VPC peering
+connection". A side's `peeringOptions` render to that side's owner in its Region, as the samples
+render the caller's side alone. `region` renders on both sides, and Terraform reads the accepter's
+as `peer_region`. `expirationTime` renders while the request is unaccepted and once it has
+expired. `multipathResilienceStatus` renders for an inter-Region connection, the only kind
+multipath resilience applies to: `enabled` when both sides allow it, `pending` when one does,
+`disabled` when neither does. A side's VPC that is later modified or deleted keeps the CIDR block
+the connection recorded; substrate models no secondary or IPv6 blocks, so each set holds the VPC's
+one IPv4 block. A filter matches what the connection renders: `accepter-vpc-info.cidr-block` matches
+nothing before the accept, and `expiration-time` nothing once accepted.
+
+**Status messages.** Three are published: "Initiating Request to 123456789012"
+(`API_CreateVpcPeeringConnection`'s sample), "Pending Acceptance by 123456789012" (the AWS CLI's
+`describe-vpc-peering-connections` examples) and "Active" (`API_AcceptVpcPeeringConnection`'s
+sample), each naming the accepter's account. A failed request reports EC2's observed "Failed due to
+incorrect VPC-ID, Account ID, or overlapping CIDR range". "Provisioning", "Deleting", "Deleted by
+{account}", "Rejected by {account}" and "Expired" are substrate's own.
+
+**Options.** `ModifyVpcPeeringConnectionOptions` sets `AllowDnsResolutionFromRemoteVpc`, the two
+deprecated ClassicLink members and the multipath members, keeping any member the request leaves
+out, and answers with the members it set. Allowing DNS resolution needs DNS hostnames enabled on
+both VPCs, `InvalidVpcPeeringConnectionState.DnsHostnamesDisabled` otherwise. `AllowMultipathResilience`
+with no mode takes the published default, `always-on`; a mode without `AllowMultipathResilience`
+true, or any other mode, is `InvalidParameterValue`, with substrate's own messages. Accepting a
+request whose requester allows multipath resilience allows it for the accepter too.
+
+**Routes and DeleteVpc.** A route naming a connection resolves it in the caller's scope; see
+[Route targets](#route-targets). A pending request from another account holds the accepter's VPC
+against `DeleteVpc`, and a VPC's other live connections are deleted with it; see
+[A VPC's dependents](#a-vpc-s-dependents).
+
+**Compatibility.** The six operations were not routed before, so a request naming them was refused
+as unsupported. A route naming a `pcx-` connection that does not exist was stored, and is now
+`InvalidVpcPeeringConnectionID.NotFound`.
 
 ## Security groups on an instance
 
@@ -5012,6 +5104,46 @@ with its current state, and creates nothing; one with different parameters is
 `IdempotentParameterMismatch`. The token is echoed as `clientToken` only when one was sent. A token
 over the published 64 ASCII characters is `InvalidParameterValue`, substrate's reading: the page
 publishes no code for it.
+
+## Seeding a VPC peering progression
+
+Unseeded, a connection is observed in the state each operation settles at once: `pending-acceptance`
+from the create, `active` from the accept, `deleted` from the delete. A cross-account or
+inter-Region request passes through `initiating-request` first, and Terraform's
+`aws_vpc_peering_connection` waits through it and through `provisioning`. A seed makes the
+transitions observable, on the rules every progression shares
+([How a progression is seeded](/reference/concepts/seeds-and-replay#how-a-progression-is-seeded)):
+
+```bash
+# Every connection reports initiating-request for two observations before pending-acceptance;
+# after the accept, provisioning for two before active; after the delete, deleting for two.
+curl -X POST http://localhost:4566/v1/ec2/vpc-peering-connection-state \
+  -d '{"vpcPeeringConnectionId":"*","pendingObservations":2}'
+
+# Fail a request after one initiating-request observation, with a message of the test's choosing.
+curl -X POST http://localhost:4566/v1/ec2/vpc-peering-connection-state \
+  -d '{"vpcPeeringConnectionId":"pcx-0abc123","pendingObservations":1,"finalState":"failed",
+       "statusMessage":"Failed due to incorrect VPC-ID, Account ID, or overlapping CIDR range"}'
+
+curl -X DELETE 'http://localhost:4566/v1/ec2/vpc-peering-connection-state?vpcPeeringConnectionId=pcx-0abc123'
+curl -X DELETE http://localhost:4566/v1/ec2/vpc-peering-connection-state
+```
+
+- **The default count is zero**, so an unseeded connection reads as described in
+  [VPC peering connections](#vpc-peering-connections).
+- **`state`** may only be `initiating-request`, its default, and **`finalState`**
+  `pending-acceptance` or `failed`, defaulting to the state the create settled. A request that
+  failed at its create stays `failed` whatever `finalState` names.
+- **`statusMessage`** is accepted only with `finalState` `failed`, and defaults to EC2's observed
+  failure message.
+- **The accept and the delete restart the countdown**, which then reports `provisioning` before
+  `active` and `deleting` before `deleted`.
+- **What counts as an observation** is a `DescribeVpcPeeringConnections` that includes the
+  connection, taken before the filters run. Every other operation decides from the same state
+  without spending one, so a request still `initiating-request` cannot yet be accepted, and a
+  connection still `provisioning` cannot have its options modified.
+- **A seed never rewrites the record.** The failure it reports is an observation; clearing the seed
+  restores the state the operations settled.
 
 ## Seeding an instance-state progression
 

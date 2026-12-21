@@ -13,3 +13,13 @@ provider "aws" {
   # Substrate serves every bucket from one host, so the bucket name goes in the path.
   s3_use_path_style = true
 }
+
+# The second Region the VPC peering connection reaches (#1719).
+provider "aws" {
+  alias  = "peer"
+  region = var.peer_region
+
+  skip_credentials_validation = true
+  skip_metadata_api_check     = true
+  skip_requesting_account_id  = true
+}

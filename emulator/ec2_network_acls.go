@@ -531,8 +531,8 @@ func (p *EC2Plugin) syntheticNetworkACLs(reqCtx *RequestContext, ids []string) (
 // rewrite or delete under [EC2Plugin.sgMu]: a VPC (AssociateDhcpOptions, ModifyVpcAttribute,
 // DeleteVpc), a subnet (DeleteSubnet), a security group (its rule changes and delete), a network
 // ACL (its entries and delete), a route table (its routes, associations and delete, #1736), a
-// DHCP option set and a flow log (their deletes), and a security group rule, whose tags live in
-// its group's record (#1490). A tag write
+// DHCP option set and a flow log (their deletes), a VPC peering connection (every state change,
+// #1719), and a security group rule, whose tags live in its group's record (#1490). A tag write
 // naming one takes sgMu as well, so neither write can overwrite the other's change with a stale
 // copy, and a tag write cannot write back a record a delete has just removed.
 func ec2TagWriteTakesSGMu(id string) bool {
@@ -541,7 +541,7 @@ func ec2TagWriteTakesSGMu(id string) bool {
 		return false
 	}
 	switch prefix {
-	case "vpc", "subnet", "sg", "sgr", "acl", "rtb", "dopt", "fl":
+	case "vpc", "subnet", "sg", "sgr", "acl", "rtb", "dopt", "fl", "pcx":
 		return true
 	default:
 		return false
