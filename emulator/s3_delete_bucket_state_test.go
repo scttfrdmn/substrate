@@ -571,13 +571,13 @@ func TestS3_DeleteBucket_VersionDeletePromotesDeleteMarker(t *testing.T) {
 	assert.Equal(t, "true", get.Header().Get("x-amz-delete-marker"))
 }
 
-// TestS3_DeleteBucket_PromotingADirectoryMarkerTouchesNoBody extends #534 to the
-// promotion path: promoting a version of a key ending in "/" must not write to the
-// object mirror, whose path for such a key is the directory node holding its
-// children. Nothing warns of the collision — afero's ReadFile of a directory returns
-// an empty body and no error, so an unguarded promote writes an empty file over the
-// node and the next child delete panics.
-func TestS3_DeleteBucket_PromotingADirectoryMarkerTouchesNoBody(t *testing.T) {
+// TestS3_DeleteBucket_PromotingADirectoryMarkerLeavesItsChildren extends #534 to the
+// promotion path: promoting a version of a key ending in "/" writes that key's own
+// body, never the directory node holding its children, which is what a body path
+// spliced from the key would name. Nothing warns of that collision — afero's
+// ReadFile of a directory returns an empty body and no error, so the promote would
+// write an empty file over the node and the next child delete would panic.
+func TestS3_DeleteBucket_PromotingADirectoryMarkerLeavesItsChildren(t *testing.T) {
 	t.Parallel()
 	srv, _ := newS3TestServer(t)
 
@@ -611,14 +611,14 @@ func TestS3_DeleteBucket_PromotingADirectoryMarkerTouchesNoBody(t *testing.T) {
 
 // TestS3_DeleteBucket_PromotingAMarkerDoesNotClobberItsSibling is the destructive
 // half of the case above, and needs no children: "dir" and "dir/" are distinct S3
-// keys whose mirror paths coincide, so promoting a version of the marker "dir/" must
+// keys whose spliced paths coincide, so promoting a version of the marker "dir/" must
 // not write to the body of the object at "dir".
 //
-// It is reachable because the marker's versioned source path collides too:
-// .versions/dir//<versionID> normalizes onto .versions/dir/<versionID>, which is the
+// The marker's spliced versioned source path collides too:
+// .versions/dir//<versionID> cleans onto .versions/dir/<versionID>, which is the
 // directory holding the versions of a child key named dir/<versionID>. afero reads
-// that directory as an empty body with no error, so the unguarded promote truncates
-// the sibling to zero bytes and reports success.
+// that directory as an empty body with no error, so such a promote would truncate
+// the sibling to zero bytes and report success.
 func TestS3_DeleteBucket_PromotingAMarkerDoesNotClobberItsSibling(t *testing.T) {
 	t.Parallel()
 	srv, _ := newS3TestServer(t)

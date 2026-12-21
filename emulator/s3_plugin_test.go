@@ -50,6 +50,14 @@ func newS3TestServerWithFS(t *testing.T, state emulator.StateManager) (*emulator
 // the store.
 func newS3TestServerWithFaultFS(t *testing.T, state emulator.StateManager, fs afero.Fs) *emulator.Server {
 	t.Helper()
+	srv, _ := newS3TestServerWithPlugin(t, state, fs)
+	return srv
+}
+
+// newS3TestServerWithPlugin is newS3TestServerWithFaultFS that also returns the S3
+// plugin the server routes to, for tests that call it directly or probe its locks.
+func newS3TestServerWithPlugin(t *testing.T, state emulator.StateManager, fs afero.Fs) (*emulator.Server, *emulator.S3Plugin) {
+	t.Helper()
 	cfg := emulator.DefaultConfig()
 	logger := emulator.NewDefaultLogger(slog.LevelError, false)
 	tc := emulator.NewTimeController(time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC))
@@ -85,7 +93,7 @@ func newS3TestServerWithFaultFS(t *testing.T, state emulator.StateManager, fs af
 		emulator.ServerOptions{Costs: costCtrl},
 	)
 
-	return srv
+	return srv, s3p
 }
 
 // s3Request is a helper for issuing HTTP requests to the S3 server and

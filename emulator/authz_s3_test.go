@@ -231,13 +231,19 @@ func TestS3Authz_MultipartOperationsAuthorizeAsThePublishedAction(t *testing.T) 
 
 // TestS3Authz_CopyNeedsGetObjectOnTheSource is #1489's second half: CopyObject and UploadPartCopy
 // need s3:GetObject on the source object as well as s3:PutObject on the destination, as both API
-// pages state. The source ARN drops the version suffix and URL-decodes the key.
+// pages state. The source ARN drops the version suffix and URL-decodes the key, and a versioned
+// source reports its version as s3:VersionId (#1788).
 func TestS3Authz_CopyNeedsGetObjectOnTheSource(t *testing.T) {
 	scopedRead := func(resource string) emulator.PolicyDocument {
 		return s3AuthzPolicy([]string{"s3:PutObject"}, emulator.PolicyStatement{
 			Effect: "Allow", Action: emulator.StringOrSlice{"s3:GetObject"}, Resource: emulator.StringOrSlice{resource},
 		})
 	}
+	// pinnedVersion allows reading any version but v1, as a Deny conditioned on s3:VersionId does.
+	pinnedVersion := s3AuthzPolicy([]string{"s3:PutObject", "s3:GetObjectVersion"}, emulator.PolicyStatement{
+		Effect: "Deny", Action: emulator.StringOrSlice{"s3:GetObjectVersion"}, Resource: emulator.StringOrSlice{"*"},
+		Condition: map[string]map[string]emulator.StringOrSlice{"StringEquals": {"s3:VersionId": {"v1"}}},
+	})
 	copyReq := func(op, source string) *emulator.AWSRequest {
 		params := map[string]string{}
 		if op == "UploadPartCopy" {
@@ -259,8 +265,16 @@ func TestS3Authz_CopyNeedsGetObjectOnTheSource(t *testing.T) {
 				{name: "GetObject on the source is allowed", doc: scopedRead("arn:aws:s3:::src/obj"), source: "/src/obj"},
 				{name: "GetObject on another object is denied", doc: scopedRead("arn:aws:s3:::src/other"),
 					source: "src/obj", missing: "s3:GetObject"},
-				{name: "a version suffix is not part of the ARN", doc: scopedRead("arn:aws:s3:::src/obj"),
+				{name: "a version suffix is not part of the ARN", doc: s3AuthzPolicy([]string{"s3:PutObject"},
+					emulator.PolicyStatement{Effect: "Allow", Action: emulator.StringOrSlice{"s3:GetObjectVersion"},
+						Resource: emulator.StringOrSlice{"arn:aws:s3:::src/obj"}}),
 					source: "src/obj?versionId=abc"},
+				{name: "a versioned source needs GetObjectVersion", doc: scopedRead("arn:aws:s3:::src/obj"),
+					source: "src/obj?versionId=abc", missing: "s3:GetObjectVersion on resource: arn:aws:s3:::src/obj"},
+				{name: "a Deny on the source's s3:VersionId refuses that version", doc: pinnedVersion,
+					source: "src/obj?versionId=v1", missing: "s3:GetObjectVersion on resource: arn:aws:s3:::src/obj"},
+				{name: "a Deny on the source's s3:VersionId allows another version", doc: pinnedVersion,
+					source: "src/obj?versionId=v2"},
 				{name: "an encoded key is decoded", doc: scopedRead("arn:aws:s3:::src/a b"), source: "src/a%20b"},
 				{name: "an explicit Deny on the source wins", doc: s3AuthzPolicy([]string{"s3:PutObject", "s3:GetObject"},
 					emulator.PolicyStatement{Effect: "Deny", Action: emulator.StringOrSlice{"s3:GetObject"},

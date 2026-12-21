@@ -92,11 +92,12 @@ func TestS3CopySource_AuthorizationAndTheHandlerReadTheSameObject(t *testing.T) 
 		t.Run(tc.name, func(t *testing.T) {
 			header := tc.header(f.firstVID)
 
-			// Authorization: s3:GetObject granted on exactly the expected ARN admits the copy, and
-			// the same grant on the other reading of the header does not.
+			// Authorization: the read granted on exactly the expected ARN admits the copy, and the
+			// same grant on the other reading of the header does not. s3:GetObjectVersion is the
+			// read of a source naming a version.
 			grant := func(resource string) emulator.PolicyDocument {
 				return s3AuthzPolicy([]string{"s3:PutObject"}, emulator.PolicyStatement{
-					Effect: "Allow", Action: emulator.StringOrSlice{"s3:GetObject"},
+					Effect: "Allow", Action: emulator.StringOrSlice{"s3:GetObject", "s3:GetObjectVersion"},
 					Resource: emulator.StringOrSlice{resource},
 				})
 			}

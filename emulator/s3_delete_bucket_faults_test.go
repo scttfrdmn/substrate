@@ -114,10 +114,14 @@ func (m *s3VanishingState) Get(ctx context.Context, namespace, key string) ([]by
 // One operation is selected per test rather than all writes at once because the
 // promotion performs MkdirAll and then WriteFile: failing both would only ever
 // exercise the first.
+//
+// only, when set, confines the fault to paths under that prefix, so a test can fail
+// a version's body while the current body beside it is written normally.
 type s3FaultFs struct {
 	afero.Fs
 	err           error
 	armed         bool
+	only          string
 	failOpen      bool
 	failOpenFile  bool
 	failMkdirAll  bool
@@ -125,36 +129,40 @@ type s3FaultFs struct {
 	failRemoveAll bool
 }
 
+func (f *s3FaultFs) fails(name string, op bool) bool {
+	return f.armed && op && strings.HasPrefix(name, f.only)
+}
+
 func (f *s3FaultFs) Open(name string) (afero.File, error) {
-	if f.armed && f.failOpen {
+	if f.fails(name, f.failOpen) {
 		return nil, f.err
 	}
 	return f.Fs.Open(name)
 }
 
 func (f *s3FaultFs) OpenFile(name string, flag int, perm os.FileMode) (afero.File, error) {
-	if f.armed && f.failOpenFile {
+	if f.fails(name, f.failOpenFile) {
 		return nil, f.err
 	}
 	return f.Fs.OpenFile(name, flag, perm)
 }
 
 func (f *s3FaultFs) MkdirAll(path string, perm os.FileMode) error {
-	if f.armed && f.failMkdirAll {
+	if f.fails(path, f.failMkdirAll) {
 		return f.err
 	}
 	return f.Fs.MkdirAll(path, perm)
 }
 
 func (f *s3FaultFs) Remove(name string) error {
-	if f.armed && f.failRemove {
+	if f.fails(name, f.failRemove) {
 		return f.err
 	}
 	return f.Fs.Remove(name)
 }
 
 func (f *s3FaultFs) RemoveAll(path string) error {
-	if f.armed && f.failRemoveAll {
+	if f.fails(path, f.failRemoveAll) {
 		return f.err
 	}
 	return f.Fs.RemoveAll(path)
@@ -567,13 +575,15 @@ func TestS3_VersionDelete_FilesystemFaultsPropagate(t *testing.T) {
 // 500 for a key the caller can neither read nor list.
 func TestS3_VersionDelete_UnreadableSurvivorLeavesNoPointer(t *testing.T) {
 	t.Parallel()
-	state := &s3VanishingState{
-		StateManager: emulator.NewMemoryStateManager(),
-		prefix:       "object_version:",
-	}
+	state := &s3VanishingState{StateManager: emulator.NewMemoryStateManager()}
 	srv := newS3TestServerWithState(t, state)
 	newest := seedS3Versions(t, srv, "gonesurvivor", 2)
 
+	// Only the survivor's record vanishes: the version being deleted has to be
+	// readable, since a delete naming a version with no record removes nothing.
+	survivor := childVersionID(t, srv, "/gonesurvivor", "obj")
+	require.NotEqual(t, newest, survivor)
+	state.prefix = "object_version:gonesurvivor/obj/" + survivor
 	state.armed = true
 	require.Equal(t, http.StatusNoContent, s3Request(t, srv, http.MethodDelete,
 		"/gonesurvivor/obj?versionId="+newest, nil, nil).Code)

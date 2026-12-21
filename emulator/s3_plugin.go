@@ -51,7 +51,7 @@ type S3Plugin struct {
 	fs         afero.Fs
 	registry   *PluginRegistry // nil = notifications disabled
 	versionSeq int64           // monotonic counter for unique version IDs
-	keyLocks   s3KeyMutex      // serializes conditional writes per object key
+	keyLocks   s3KeyMutex      // serializes writes per object key
 
 	// ownsFS records whether fs is the in-memory filesystem this plugin created
 	// rather than one the caller injected. Only a filesystem the plugin owns is
@@ -122,9 +122,9 @@ func (p *S3Plugin) ResetForRun(_ context.Context) error {
 	return p.emptyFilesystem()
 }
 
-// emptyFilesystem removes every entry in p.fs, which holds object bodies at
-// /<bucket>/<key>, versions at /<bucket>/.versions/<key>/<versionID> and multipart
-// parts at /.multipart/<uploadID>/<partNumber>.
+// emptyFilesystem removes every entry in p.fs, which holds object bodies at the
+// paths [s3BodyPath] and [s3VersionBodyPath] name and multipart parts at
+// /.multipart/<uploadID>/<partNumber>.
 //
 // The root's entries are removed one at a time rather than by RemoveAll("/"),
 // which on an afero MemMapFs reports success, drops the root directory entry and
@@ -1059,19 +1059,6 @@ func (p *S3Plugin) abortUploadState(ctx context.Context, uploadID string) error 
 	return nil
 }
 
-// s3ObjectHasBody reports whether an object key has a body stored in the afero
-// filesystem the plugin mirrors object contents into.
-//
-// The mirror holds bodies only. A key ending in "/" is a directory marker: it has
-// no body, and its filesystem path collides with the directory node MkdirAll
-// created for the keys beneath it — so writing one corrupts that node and removing
-// one deletes it, stranding every child. Every path that touches the mirror for a
-// named object key must be gated on this, which is why it is one function rather
-// than a strings.HasSuffix at each site.
-func s3ObjectHasBody(key string) bool {
-	return !strings.HasSuffix(key, "/")
-}
-
 // putObject handles PUT /<bucket>/<key>.
 func (p *S3Plugin) putObject(reqCtx *RequestContext, req *AWSRequest, bucket, key string) (*AWSResponse, error) {
 	ctx := context.Background()
@@ -1124,11 +1111,12 @@ func (p *S3Plugin) putObject(reqCtx *RequestContext, req *AWSRequest, bucket, ke
 
 	// Conditional writes must not race: the existence check and the write below have
 	// to be one atomic step, or N concurrent If-None-Match: * PUTs would all
-	// observe the key as absent and all succeed. See [s3KeyMutex].
+	// observe the key as absent and all succeed. See [s3KeyMutex]. Every write holds
+	// the lock, conditional or not, because a failed one undoes itself from values it
+	// read first ([S3Plugin.storeObject]).
+	unlock := p.keyLocks.lock(bucket, key)
+	defer unlock()
 	if cond := readConditionalHeaders(req.Headers); cond.any() {
-		unlock := p.keyLocks.lock(bucket, key)
-		defer unlock()
-
 		current, condErr := p.loadCurrentObject(ctx, bucket, key)
 		if condErr != nil {
 			return nil, condErr
@@ -1169,16 +1157,6 @@ func (p *S3Plugin) putObject(reqCtx *RequestContext, req *AWSRequest, bucket, ke
 		return cksErr, nil
 	}
 
-	if s3ObjectHasBody(key) {
-		filePath := "/" + bucket + "/" + key
-		if mkdirErr := p.fs.MkdirAll(filepath.Dir(filePath), 0o755); mkdirErr != nil {
-			return nil, fmt.Errorf("mkdir: %w", mkdirErr)
-		}
-		if writeErr := afero.WriteFile(p.fs, filePath, body, 0o644); writeErr != nil {
-			return nil, fmt.Errorf("write object body: %w", writeErr)
-		}
-	}
-
 	userMeta := extractUserMetadata(req.Headers)
 
 	contentType := req.Headers["Content-Type"]
@@ -1211,55 +1189,17 @@ func (p *S3Plugin) putObject(reqCtx *RequestContext, req *AWSRequest, bucket, ke
 	// consumer that asserts on the PUT rather than a follow-up read must see them.
 	obj.emitSSE(respHeaders)
 
-	// If versioning is enabled, generate a version ID and store the versioned copy.
-	versioningStatus := p.getBucketVersioningStatus(ctx, bucket)
-	if versioningStatus == "Enabled" {
-		versionID := fmt.Sprintf("v%d-%d", p.tc.Now().UnixNano(), atomic.AddInt64(&p.versionSeq, 1))
-		obj.VersionID = versionID
-		// Write body to version-specific filesystem path.
-		if s3ObjectHasBody(key) {
-			vfPath := "/" + bucket + "/.versions/" + key + "/" + versionID
-			if mkErr := p.fs.MkdirAll(filepath.Dir(vfPath), 0o755); mkErr != nil {
-				return nil, fmt.Errorf("mkdir versioned path: %w", mkErr)
-			}
-			if wErr := afero.WriteFile(p.fs, vfPath, body, 0o644); wErr != nil {
-				return nil, fmt.Errorf("write versioned body: %w", wErr)
-			}
-		}
-		versionedKey := "object_version:" + bucket + "/" + key + "/" + versionID
-		versionedData, marshalErr := json.Marshal(obj)
-		if marshalErr != nil {
-			return nil, fmt.Errorf("marshal versioned object: %w", marshalErr)
-		}
-		if putErr := p.state.Put(ctx, s3Namespace, versionedKey, versionedData); putErr != nil {
-			return nil, fmt.Errorf("save versioned object: %w", putErr)
-		}
-		// Prepend version ID to the version list.
-		vids := p.loadVersionIDs(ctx, bucket, key)
-		vids = append([]string{versionID}, vids...)
-		if err := p.saveVersionIDs(ctx, bucket, key, vids); err != nil {
-			return nil, fmt.Errorf("s3 putObject saveVersionIDs: %w", err)
-		}
+	// In a versioning-enabled bucket the write is a new version.
+	versionID := ""
+	if p.getBucketVersioningStatus(ctx, bucket) == "Enabled" {
+		versionID = fmt.Sprintf("v%d-%d", p.tc.Now().UnixNano(), atomic.AddInt64(&p.versionSeq, 1))
 		respHeaders["x-amz-version-id"] = versionID
 	}
-
-	data, err := json.Marshal(obj)
-	if err != nil {
-		return nil, fmt.Errorf("marshal object metadata: %w", err)
-	}
-
-	if err := p.state.Put(ctx, s3Namespace, "object:"+bucket+"/"+key, data); err != nil {
-		return nil, fmt.Errorf("save object metadata: %w", err)
-	}
-	if err := p.supersedeSeededObject(ctx, bucket, key); err != nil {
-		return nil, err
-	}
-
 	// A PUT replaces the whole object, its ACL included, so an overwrite that names no
 	// ACL resets one a previous PutObjectAcl had set rather than inheriting it. See
 	// [S3Plugin.s3StoreObjectACL], where the reasoning and the citation are.
-	if err := p.s3StoreObjectACL(ctx, bucket, key, objectACL); err != nil {
-		return nil, err
+	if err := p.storeObject(ctx, bucket, key, versionID, &obj, body, objectACL); err != nil {
+		return nil, fmt.Errorf("s3 putObject: %w", err)
 	}
 
 	p.fireNotifications(reqCtx, bucket, key, "s3:ObjectCreated:Put", obj.Size, etag)
@@ -1286,24 +1226,19 @@ func (p *S3Plugin) getObject(_ *RequestContext, req *AWSRequest, bucket, key str
 	// If versionId query param is present, load from versioned storage.
 	versionID := req.Params["versionId"]
 
-	var stateKey string
-	var fsPath string
+	fsPath := s3BodyPath(bucket, key)
 	if versionID != "" {
-		stateKey = "object_version:" + bucket + "/" + key + "/" + versionID
-		fsPath = "/" + bucket + "/.versions/" + key + "/" + versionID
-	} else {
-		stateKey = "object:" + bucket + "/" + key
-		fsPath = "/" + bucket + "/" + key
+		fsPath = s3VersionBodyPath(bucket, key, versionID)
 	}
 
-	data, err := p.state.Get(ctx, s3Namespace, stateKey)
+	record, err := p.loadObjectRecord(ctx, bucket, key, versionID)
 	if err != nil {
 		return nil, fmt.Errorf("get object metadata: %w", err)
 	}
 
 	var obj S3Object
 	var body []byte
-	if data == nil {
+	if record == nil {
 		// No real object at this key, so a seeded one may answer; see
 		// [S3Plugin.resolveSeededObject]. A seed has no version history, so a GET
 		// naming a version never reaches it.
@@ -1319,10 +1254,7 @@ func (p *S3Plugin) getObject(_ *RequestContext, req *AWSRequest, bucket, key str
 			return s3ErrorResponse("NoSuchKey", "The specified key does not exist.", http.StatusNotFound), nil
 		}
 	} else {
-		if err := json.Unmarshal(data, &obj); err != nil {
-			return nil, fmt.Errorf("unmarshal object metadata: %w", err)
-		}
-
+		obj = *record
 		if obj.IsDeleteMarker {
 			// A GET targeting a delete marker directly (explicit versionId) is a 405
 			// MethodNotAllowed in S3; a GET of a key whose current version is a delete
@@ -1330,17 +1262,15 @@ func (p *S3Plugin) getObject(_ *RequestContext, req *AWSRequest, bucket, key str
 			return s3DeleteMarkerResponse(versionID != "", obj.VersionID), nil
 		}
 
-		if s3ObjectHasBody(key) {
-			// Try versioned fs path first, then fallback to main path.
-			var readErr error
-			body, readErr = afero.ReadFile(p.fs, fsPath)
-			if readErr != nil {
-				// Fall back to main path for objects written before versioning was enabled.
-				body, readErr = afero.ReadFile(p.fs, "/"+bucket+"/"+key)
-				if readErr != nil {
-					return nil, fmt.Errorf("read object body: %w", readErr)
-				}
-			}
+		// A named version is read from its own body, falling back to the key's
+		// current body for an object written before versioning was enabled.
+		var readErr error
+		body, readErr = afero.ReadFile(p.fs, fsPath)
+		if readErr != nil && versionID != "" {
+			body, readErr = afero.ReadFile(p.fs, s3BodyPath(bucket, key))
+		}
+		if readErr != nil {
+			return nil, fmt.Errorf("read object body: %w", readErr)
 		}
 	}
 
@@ -1393,18 +1323,13 @@ func (p *S3Plugin) headObject(_ *RequestContext, req *AWSRequest, bucket, key st
 
 	// If versionId is present, head the specific version; otherwise the current.
 	versionID := req.Params["versionId"]
-	stateKey := "object:" + bucket + "/" + key
-	if versionID != "" {
-		stateKey = "object_version:" + bucket + "/" + key + "/" + versionID
-	}
-
-	data, err := p.state.Get(ctx, s3Namespace, stateKey)
+	record, err := p.loadObjectRecord(ctx, bucket, key, versionID)
 	if err != nil {
 		return nil, fmt.Errorf("get object metadata: %w", err)
 	}
 
 	var obj S3Object
-	if data == nil {
+	if record == nil {
 		// Mirror getObject: a seeded object may answer. HEAD consults the same
 		// resolver GET does, because HEAD and GET disagreeing about whether a key
 		// exists is something real S3 never does, and `aws s3 cp` HEADs before it
@@ -1422,10 +1347,7 @@ func (p *S3Plugin) headObject(_ *RequestContext, req *AWSRequest, bucket, key st
 			return s3ErrorResponse("NoSuchKey", "The specified key does not exist.", http.StatusNotFound), nil
 		}
 	} else {
-		if err := json.Unmarshal(data, &obj); err != nil {
-			return nil, fmt.Errorf("unmarshal object metadata: %w", err)
-		}
-
+		obj = *record
 		if obj.IsDeleteMarker {
 			// Mirror getObject: 405 when a version is named, 404 otherwise.
 			return s3DeleteMarkerResponse(versionID != "", obj.VersionID), nil
@@ -1468,34 +1390,16 @@ func (p *S3Plugin) deleteObject(reqCtx *RequestContext, req *AWSRequest, bucket,
 		return s3ErrorResponse("NoSuchBucket", "The specified bucket does not exist.", http.StatusNotFound), nil
 	}
 
+	// A delete holds the key's lock as every write does, so it cannot land between a
+	// failed write's reads and its undo ([S3Plugin.storeObject]) and be lost to it.
+	unlock := p.keyLocks.lock(bucket, key)
+	defer unlock()
+
 	versioningStatus := p.getBucketVersioningStatus(ctx, bucket)
 	versionID := req.Params["versionId"]
 
 	if versionID != "" {
-		// Permanently remove a specific version.
-		versionedKey := "object_version:" + bucket + "/" + key + "/" + versionID
-		_ = p.state.Delete(ctx, s3Namespace, versionedKey)
-		if s3ObjectHasBody(key) {
-			_ = p.fs.Remove("/" + bucket + "/.versions/" + key + "/" + versionID)
-		}
-		// Remove from version list.
-		vids := p.loadVersionIDs(ctx, bucket, key)
-		filtered := vids[:0]
-		for _, vid := range vids {
-			if vid != versionID {
-				filtered = append(filtered, vid)
-			}
-		}
-		if err := p.saveVersionIDs(ctx, bucket, key, filtered); err != nil {
-			return nil, fmt.Errorf("s3 deleteObject saveVersionIDs: %w", err)
-		}
-		if err := p.promoteCurrentVersion(ctx, bucket, key, filtered); err != nil {
-			return nil, err
-		}
-		return &AWSResponse{
-			StatusCode: http.StatusNoContent,
-			Headers:    map[string]string{"x-amz-version-id": versionID},
-		}, nil
+		return p.deleteObjectVersion(ctx, bucket, key, versionID)
 	}
 
 	if versioningStatus == "Enabled" {
@@ -1538,9 +1442,11 @@ func (p *S3Plugin) deleteObject(reqCtx *RequestContext, req *AWSRequest, bucket,
 		}, nil
 	}
 
-	_ = p.state.Delete(ctx, s3Namespace, "object:"+bucket+"/"+key)
-	if s3ObjectHasBody(key) {
-		_ = p.fs.Remove("/" + bucket + "/" + key)
+	if err := p.state.Delete(ctx, s3Namespace, "object:"+bucket+"/"+key); err != nil {
+		return nil, fmt.Errorf("delete object metadata: %w", err)
+	}
+	if err := p.removeBody(s3BodyPath(bucket, key)); err != nil {
+		return nil, fmt.Errorf("remove object body: %w", err)
 	}
 	// A delete of a key a seed answers removes that object too; see
 	// [S3Plugin.supersedeSeededObject].
@@ -1567,31 +1473,21 @@ func (p *S3Plugin) deleteObjects(reqCtx *RequestContext, req *AWSRequest, bucket
 		return s3ErrorResponse("NoSuchBucket", "The specified bucket does not exist.", http.StatusNotFound), nil
 	}
 
-	// Parse the XML request body.
-	type deleteObject struct {
-		Key       string `xml:"Key"`
-		VersionId string `xml:"VersionId"` //nolint:revive // AWS XML element name
+	deleteReq, parsed := parseS3DeleteRequest(req.Body)
+	if !parsed {
+		return s3ErrorResponse("MalformedXML", s3MalformedXMLMessage, http.StatusBadRequest), nil
 	}
-	type deleteRequest struct {
-		XMLName xml.Name       `xml:"Delete"`
-		Objects []deleteObject `xml:"Object"`
-		Quiet   bool           `xml:"Quiet"`
-	}
-	var deleteReq deleteRequest
-	if len(req.Body) > 0 {
-		if xmlErr := xml.Unmarshal(req.Body, &deleteReq); xmlErr != nil {
-			return s3ErrorResponse("MalformedXML", s3MalformedXMLMessage, http.StatusBadRequest), nil //nolint:nilerr
-		}
-	}
+	denied := s3DeniedDeletesFor(reqCtx)
 
 	type deletedItem struct {
 		Key       string `xml:"Key"`
 		VersionId string `xml:"VersionId,omitempty"` //nolint:revive // AWS XML element name
 	}
 	type errorItem struct {
-		Key     string `xml:"Key"`
-		Code    string `xml:"Code"`
-		Message string `xml:"Message"`
+		Key       string `xml:"Key"`
+		VersionID string `xml:"VersionId,omitempty"`
+		Code      string `xml:"Code"`
+		Message   string `xml:"Message"`
 	}
 	type deleteResult struct {
 		XMLName xml.Name      `xml:"DeleteResult"`
@@ -1606,6 +1502,18 @@ func (p *S3Plugin) deleteObjects(reqCtx *RequestContext, req *AWSRequest, bucket
 		if obj.Key == "" {
 			continue
 		}
+		// An entry authorization refused is reported, not deleted, as AWS's sample
+		// answers one: "<Code>AccessDenied</Code> <Message>Access Denied</Message>"
+		// (API_DeleteObjects). See [AuthController.decideS3DeleteEntries].
+		if denied[obj] {
+			result.Errors = append(result.Errors, errorItem{
+				Key:       obj.Key,
+				VersionID: obj.VersionID,
+				Code:      "AccessDenied",
+				Message:   "Access Denied",
+			})
+			continue
+		}
 		// Delegate to the single-delete path by synthesizing a minimal AWSRequest.
 		synReq := &AWSRequest{
 			Operation: "DELETE",
@@ -1613,23 +1521,24 @@ func (p *S3Plugin) deleteObjects(reqCtx *RequestContext, req *AWSRequest, bucket
 			Params:    map[string]string{},
 			Headers:   req.Headers,
 		}
-		if obj.VersionId != "" {
-			synReq.Params["versionId"] = obj.VersionId
+		if obj.VersionID != "" {
+			synReq.Params["versionId"] = obj.VersionID
 		}
 		// Build a temporary request context scoped to this key.
 		_, delErr := p.deleteObject(reqCtx, synReq, bucket, obj.Key)
 		if delErr != nil {
 			result.Errors = append(result.Errors, errorItem{
-				Key:     obj.Key,
-				Code:    "InternalError",
-				Message: delErr.Error(),
+				Key:       obj.Key,
+				VersionID: obj.VersionID,
+				Code:      "InternalError",
+				Message:   delErr.Error(),
 			})
 			continue
 		}
 		if !deleteReq.Quiet {
 			item := deletedItem{Key: obj.Key}
-			if obj.VersionId != "" {
-				item.VersionId = obj.VersionId
+			if obj.VersionID != "" {
+				item.VersionId = obj.VersionID
 			}
 			result.Deleted = append(result.Deleted, item)
 		}
@@ -1639,7 +1548,7 @@ func (p *S3Plugin) deleteObjects(reqCtx *RequestContext, req *AWSRequest, bucket
 }
 
 // copyObject handles PUT /<bucket>/<key> with X-Amz-Copy-Source header.
-func (p *S3Plugin) copyObject(_ *RequestContext, req *AWSRequest, dstBucket, dstKey string) (*AWSResponse, error) {
+func (p *S3Plugin) copyObject(reqCtx *RequestContext, req *AWSRequest, dstBucket, dstKey string) (*AWSResponse, error) {
 	ctx := context.Background()
 
 	// One parser and one loader for the copy source, shared with UploadPartCopy and with the
@@ -1734,10 +1643,10 @@ func (p *S3Plugin) copyObject(_ *RequestContext, req *AWSRequest, dstBucket, dst
 		return s3PreconditionFailedResponse(), nil
 	}
 
+	// Every copy holds the destination's lock, for the reasons PutObject's comment gives.
+	unlock := p.keyLocks.lock(dstBucket, dstKey)
+	defer unlock()
 	if cond := readConditionalHeaders(req.Headers); cond.any() {
-		unlock := p.keyLocks.lock(dstBucket, dstKey)
-		defer unlock()
-
 		current, condErr := p.loadCurrentObject(ctx, dstBucket, dstKey)
 		if condErr != nil {
 			return nil, condErr
@@ -1758,24 +1667,9 @@ func (p *S3Plugin) copyObject(_ *RequestContext, req *AWSRequest, dstBucket, dst
 		}
 	}
 
-	// Source and destination are guarded independently: copying a marker onto a
-	// regular key yields the empty object the marker is, and copying anything onto a
-	// marker key records only state. srcBody stays nil for a marker source, which is
-	// the body it has, so the ETag and checksum below are computed over the right
-	// bytes either way.
 	srcBody, err := p.readS3CopySourceBody(src, seededBody)
 	if err != nil {
 		return nil, err
-	}
-
-	if s3ObjectHasBody(dstKey) {
-		dstFilePath := "/" + dstBucket + "/" + dstKey
-		if mkdirErr := p.fs.MkdirAll(filepath.Dir(dstFilePath), 0o755); mkdirErr != nil {
-			return nil, fmt.Errorf("mkdir dest: %w", mkdirErr)
-		}
-		if writeErr := afero.WriteFile(p.fs, dstFilePath, srcBody, 0o644); writeErr != nil {
-			return nil, fmt.Errorf("write dest body: %w", writeErr)
-		}
 	}
 
 	now := p.tc.Now()
@@ -1810,19 +1704,16 @@ func (p *S3Plugin) copyObject(_ *RequestContext, req *AWSRequest, dstBucket, dst
 		Tags:         tags,
 	}
 
-	dstMeta, err := json.Marshal(dstObj)
-	if err != nil {
-		return nil, fmt.Errorf("marshal dest metadata: %w", err)
+	// "If you enable versioning on the destination bucket, Amazon S3 generates a unique
+	// version ID for the copied object. This version ID is different from the version ID
+	// of the source object" (API_CopyObject). The ID is drawn from the request's side
+	// stream, for the reason on [S3Plugin.newVersionID].
+	dstVersionID := ""
+	if p.getBucketVersioningStatus(ctx, dstBucket) == "Enabled" {
+		dstVersionID = p.newVersionID(reqCtx)
 	}
-	if err := p.state.Put(ctx, s3Namespace, "object:"+dstBucket+"/"+dstKey, dstMeta); err != nil {
-		return nil, fmt.Errorf("save dest metadata: %w", err)
-	}
-	if err := p.supersedeSeededObject(ctx, dstBucket, dstKey); err != nil {
-		return nil, err
-	}
-
-	if err := p.s3StoreObjectACL(ctx, dstBucket, dstKey, dstACL); err != nil {
-		return nil, err
+	if err := p.storeObject(ctx, dstBucket, dstKey, dstVersionID, &dstObj, srcBody, dstACL); err != nil {
+		return nil, fmt.Errorf("s3 copyObject: %w", err)
 	}
 
 	type copyObjectResult struct {
@@ -1840,6 +1731,15 @@ func (p *S3Plugin) copyObject(_ *RequestContext, req *AWSRequest, dstBucket, dst
 	// The copy reports the encryption the destination recorded, as API_CopyObject publishes the
 	// three headers in its response, so a caller can see the bucket default it was given (#493).
 	dstObj.emitSSE(resp.Headers)
+	// "Amazon S3 returns the version ID of the copied object in the x-amz-version-id
+	// response header", and x-amz-copy-source-version-id is the "Version ID of the source
+	// object that was copied" (API_CopyObject). A null version has neither.
+	if dstObj.VersionID != "" {
+		resp.Headers["x-amz-version-id"] = dstObj.VersionID
+	}
+	if srcObj.VersionID != "" {
+		resp.Headers["x-amz-copy-source-version-id"] = srcObj.VersionID
+	}
 	return resp, nil
 }
 
@@ -2600,7 +2500,7 @@ type s3CompleteMultipartUploadRequest struct {
 }
 
 // completeMultipartUpload handles POST /<bucket>/<key>?uploadId=ID.
-func (p *S3Plugin) completeMultipartUpload(_ *RequestContext, req *AWSRequest, bucket, key string) (*AWSResponse, error) {
+func (p *S3Plugin) completeMultipartUpload(reqCtx *RequestContext, req *AWSRequest, bucket, key string) (*AWSResponse, error) {
 	ctx := context.Background()
 
 	uploadID := req.Params["uploadId"]
@@ -2648,10 +2548,10 @@ func (p *S3Plugin) completeMultipartUpload(_ *RequestContext, req *AWSRequest, b
 	//
 	// Checked after the parts list, so a malformed request is reported as malformed
 	// rather than as a lost race, and held under the key lock through the write below.
+	// Every Complete holds the lock, for the reasons PutObject's comment gives.
+	unlock := p.keyLocks.lock(bucket, key)
+	defer unlock()
 	if cond := readConditionalHeaders(req.Headers); cond.any() {
-		unlock := p.keyLocks.lock(bucket, key)
-		defer unlock()
-
 		current, condErr := p.loadCurrentObject(ctx, bucket, key)
 		if condErr != nil {
 			return nil, condErr
@@ -2724,14 +2624,6 @@ func (p *S3Plugin) completeMultipartUpload(_ *RequestContext, req *AWSRequest, b
 		return resp, nil
 	}
 
-	filePath := "/" + bucket + "/" + key
-	if mkdirErr := p.fs.MkdirAll(filepath.Dir(filePath), 0o755); mkdirErr != nil {
-		return nil, fmt.Errorf("mkdir: %w", mkdirErr)
-	}
-	if writeErr := afero.WriteFile(p.fs, filePath, combined, 0o644); writeErr != nil {
-		return nil, fmt.Errorf("write assembled object: %w", writeErr)
-	}
-
 	obj := S3Object{
 		Bucket:          bucket,
 		Key:             key,
@@ -2755,24 +2647,21 @@ func (p *S3Plugin) completeMultipartUpload(_ *RequestContext, req *AWSRequest, b
 		// x-amz-tagging header to read (#1434).
 		Tags: upload.Tags,
 	}
-	objData, err := json.Marshal(obj)
-	if err != nil {
-		return nil, fmt.Errorf("marshal assembled object metadata: %w", err)
-	}
-	if err := p.state.Put(ctx, s3Namespace, "object:"+bucket+"/"+key, objData); err != nil {
-		return nil, fmt.Errorf("save assembled object metadata: %w", err)
-	}
-	if err := p.supersedeSeededObject(ctx, bucket, key); err != nil {
-		return nil, err
-	}
 
+	// In a versioning-enabled bucket the assembled object is a new version, as a
+	// PutObject's is: Complete returns "Version ID of the newly created object, in case
+	// the bucket has versioning turned on" (API_CompleteMultipartUpload).
+	versionID := ""
+	if p.getBucketVersioningStatus(ctx, bucket) == "Enabled" {
+		versionID = p.newVersionID(reqCtx)
+	}
 	// The ACL crosses from the upload the same way the metadata families do, and for
 	// the same reason: this request carries no ACL header to read. Storing it here
 	// rather than at create keeps the invariant every other write path has — an
 	// object_acl: entry exists only for an object that exists — and a nil clears any
 	// ACL a previous object at this key had, since Complete replaces it wholesale.
-	if err := p.s3StoreObjectACL(ctx, bucket, key, upload.ACL); err != nil {
-		return nil, err
+	if err := p.storeObject(ctx, bucket, key, versionID, &obj, combined, upload.ACL); err != nil {
+		return nil, fmt.Errorf("s3 completeMultipartUpload: %w", err)
 	}
 
 	// Clean up multipart state.
@@ -2808,6 +2697,9 @@ func (p *S3Plugin) completeMultipartUpload(_ *RequestContext, req *AWSRequest, b
 	// line above: S3 documents all three SSE headers in Complete's response syntax, and
 	// only the checksum moved into the body.
 	obj.emitSSE(resp.Headers)
+	if obj.VersionID != "" {
+		resp.Headers["x-amz-version-id"] = obj.VersionID
+	}
 	return resp, nil
 }
 
@@ -3801,6 +3693,10 @@ func (p *S3Plugin) getObjectACL(_ *RequestContext, _ *AWSRequest, bucket, key st
 // putObjectACL handles PUT /<bucket>/<key>?acl.
 func (p *S3Plugin) putObjectACL(_ *RequestContext, req *AWSRequest, bucket, key string) (*AWSResponse, error) {
 	ctx := context.Background()
+	// The key's lock, held as an object write holds it, so a failed write's undo, which
+	// restores the records it read, cannot revert this one ([s3KeyMutex]).
+	unlock := p.keyLocks.lock(bucket, key)
+	defer unlock()
 
 	// Verify object exists.
 	objKey := "object:" + bucket + "/" + key
@@ -4265,6 +4161,10 @@ func (p *S3Plugin) putObjectTagging(_ *RequestContext, req *AWSRequest, bucket, 
 		return s3ErrorResponse("MalformedXML", s3MalformedXMLMessage, http.StatusBadRequest), nil //nolint:nilerr // intentionally converted to S3 XML error response
 	}
 	ctx := context.Background()
+	// The key's lock, held as an object write holds it, so a failed write's undo, which
+	// restores the records it read, cannot revert this one ([s3KeyMutex]).
+	unlock := p.keyLocks.lock(bucket, key)
+	defer unlock()
 	stateKey := "object:" + bucket + "/" + key
 	data, err := p.state.Get(ctx, s3Namespace, stateKey)
 	if err != nil || data == nil {
@@ -4314,6 +4214,10 @@ func (p *S3Plugin) getObjectTagging(_ *RequestContext, _ *AWSRequest, bucket, ke
 
 func (p *S3Plugin) deleteObjectTagging(_ *RequestContext, _ *AWSRequest, bucket, key string) (*AWSResponse, error) {
 	ctx := context.Background()
+	// The key's lock, held as an object write holds it, so a failed write's undo, which
+	// restores the records it read, cannot revert this one ([s3KeyMutex]).
+	unlock := p.keyLocks.lock(bucket, key)
+	defer unlock()
 	stateKey := "object:" + bucket + "/" + key
 	data, err := p.state.Get(ctx, s3Namespace, stateKey)
 	if err != nil || data == nil {
@@ -4358,9 +4262,9 @@ func (p *S3Plugin) getBucketVersioningStatus(ctx context.Context, bucket string)
 // emptiness check could never be satisfied (#508).
 //
 // The promoted version's *body* moves with its record. A versioned PUT writes the
-// body twice — once under .versions/<key>/<versionID> and once at the unversioned
-// path — and an unversioned GET reads the unversioned one, so promoting the record
-// alone would serve the deleted version's bytes under the promoted version's ETag.
+// body twice — once at [s3VersionBodyPath] and once at [s3BodyPath] — and an
+// unversioned GET reads the unversioned one, so promoting the record alone would
+// serve the deleted version's bytes under the promoted version's ETag.
 // A delete marker has no body to copy, which is why the copy is conditional on one
 // existing rather than on the marker flag.
 //
@@ -4393,10 +4297,8 @@ func (p *S3Plugin) promoteCurrentVersion(ctx context.Context, bucket, key string
 	if err := p.state.Delete(ctx, s3Namespace, "object_versions:"+bucket+"/"+key); err != nil {
 		return fmt.Errorf("clear version index of %s: %w", key, err)
 	}
-	if s3ObjectHasBody(key) {
-		if err := p.fs.Remove("/" + bucket + "/" + key); err != nil && !os.IsNotExist(err) {
-			return fmt.Errorf("remove body of %s: %w", key, err)
-		}
+	if err := p.removeBody(s3BodyPath(bucket, key)); err != nil {
+		return fmt.Errorf("remove body of %s: %w", key, err)
 	}
 	return nil
 }
@@ -4408,22 +4310,15 @@ func (p *S3Plugin) promoteCurrentVersion(ctx context.Context, bucket, key string
 // written before versioning was enabled has only the unversioned copy — which is
 // already the right body, since it is the one being promoted.
 func (p *S3Plugin) promoteVersionBody(bucket, key, versionID string) error {
-	if !s3ObjectHasBody(key) {
-		return nil
-	}
-	body, err := afero.ReadFile(p.fs, "/"+bucket+"/.versions/"+key+"/"+versionID)
+	body, err := afero.ReadFile(p.fs, s3VersionBodyPath(bucket, key, versionID))
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil
 		}
 		return fmt.Errorf("read version %s of %s: %w", versionID, key, err)
 	}
-	path := "/" + bucket + "/" + key
-	if mkErr := p.fs.MkdirAll(filepath.Dir(path), 0o755); mkErr != nil {
-		return fmt.Errorf("mkdir for %s: %w", key, mkErr)
-	}
-	if wErr := afero.WriteFile(p.fs, path, body, 0o644); wErr != nil {
-		return fmt.Errorf("promote body of %s: %w", key, wErr)
+	if err := p.writeBody(s3BodyPath(bucket, key), body); err != nil {
+		return fmt.Errorf("promote body of %s: %w", key, err)
 	}
 	return nil
 }

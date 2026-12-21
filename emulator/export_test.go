@@ -1499,10 +1499,32 @@ func (p *S3Plugin) PayloadPathsForTest() ([]string, error) {
 	return paths, nil
 }
 
+// S3BodyPathForTest returns the payload-filesystem path of the body of the current
+// object at key in bucket, so a test asserting on the filesystem names the file the
+// plugin writes rather than a path it would never write (#1755).
+func S3BodyPathForTest(bucket, key string) string { return s3BodyPath(bucket, key) }
+
+// S3VersionBodyPathForTest returns the payload-filesystem path of the body of version
+// versionID of key in bucket.
+func S3VersionBodyPathForTest(bucket, key, versionID string) string {
+	return s3VersionBodyPath(bucket, key, versionID)
+}
+
 // OwnsFilesystemForTest reports whether the S3 plugin created its own payload
 // filesystem rather than being handed one as Options["filesystem"] — the condition
 // [S3Plugin.ResetForRun] empties it on.
 func (p *S3Plugin) OwnsFilesystemForTest() bool { return p.ownsFS }
+
+// KeyLockHeldForTest reports whether some writer holds the per-key lock guarding
+// bucket/key. It probes with TryLock and releases the stripe if the probe took it.
+func (p *S3Plugin) KeyLockHeldForTest(bucket, key string) bool {
+	mu := p.keyLocks.stripe(bucket, key)
+	if mu.TryLock() {
+		mu.Unlock()
+		return false
+	}
+	return true
+}
 
 // ESMPollerCountForTest returns the number of event-source mappings [LambdaPlugin.RunDue]
 // polls: the enabled SQS mappings it has been told about and not yet told to forget.

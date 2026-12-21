@@ -235,7 +235,7 @@ func (p *S3Plugin) selectObjectContent(reqCtx *RequestContext, req *AWSRequest, 
 	}
 
 	// Load the object body from the afero filesystem.
-	objectBody, err := afero.ReadFile(p.fs, "/"+bucket+"/"+key)
+	objectBody, err := afero.ReadFile(p.fs, s3BodyPath(bucket, key))
 	if err != nil {
 		return s3ErrorResponse("InternalError", "could not read object body", http.StatusInternalServerError), nil //nolint:nilerr
 	}

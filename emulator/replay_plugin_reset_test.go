@@ -556,9 +556,9 @@ func TestPluginReset_StateResetEmptiesS3ObjectPayloads(t *testing.T) {
 	versions := recordVersionedPutObjects(t, ts, "reset-bytes", 2)
 	require.Len(t, versions, 2)
 
-	want := []string{"/reset-bytes/obj"}
+	want := []string{emulator.S3BodyPathForTest("reset-bytes", "obj")}
 	for _, v := range versions {
-		want = append(want, "/reset-bytes/.versions/obj/"+v)
+		want = append(want, emulator.S3VersionBodyPathForTest("reset-bytes", "obj", v))
 	}
 	sort.Strings(want)
 
@@ -642,7 +642,7 @@ func TestPluginReset_AnInjectedFilesystemIsNotEmptied(t *testing.T) {
 
 	before, err := p.PayloadPathsForTest()
 	require.NoError(t, err)
-	require.Equal(t, []string{"/injected/obj"}, before)
+	require.Equal(t, []string{emulator.S3BodyPathForTest("injected", "obj")}, before)
 
 	require.NoError(t, p.ResetForRun(t.Context()))
 
@@ -650,7 +650,7 @@ func TestPluginReset_AnInjectedFilesystemIsNotEmptied(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, before, after, "a reset must not empty a filesystem the caller injected")
 
-	got, err := afero.ReadFile(fs, "/injected/obj")
+	got, err := afero.ReadFile(fs, emulator.S3BodyPathForTest("injected", "obj"))
 	require.NoError(t, err, "the caller's own reference must still read the file")
 	assert.Equal(t, "payload", string(got))
 }

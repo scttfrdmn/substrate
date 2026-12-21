@@ -164,7 +164,7 @@ func TestS3Checksum_PutObject_BadDigest(t *testing.T) {
 			w = s3Request(t, srv, http.MethodHead, "/cks/rejected", nil, nil)
 			assert.Equal(t, http.StatusNotFound, w.Code, "rejected object must not be readable")
 
-			exists, err := afero.Exists(fs, "/cks/rejected")
+			exists, err := afero.Exists(fs, emulator.S3BodyPathForTest("cks", "rejected"))
 			require.NoError(t, err)
 			assert.False(t, exists, "rejected object body must not be on the filesystem")
 		})
@@ -673,7 +673,7 @@ func TestS3Checksum_TrailingChecksum_BadDigest(t *testing.T) {
 	require.Equal(t, http.StatusBadRequest, w.Code)
 	assert.Contains(t, w.Body.String(), "<Code>BadDigest</Code>")
 
-	exists, err := afero.Exists(fs, "/cks/streamed")
+	exists, err := afero.Exists(fs, emulator.S3BodyPathForTest("cks", "streamed"))
 	require.NoError(t, err)
 	assert.False(t, exists)
 }
