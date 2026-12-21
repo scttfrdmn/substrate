@@ -12,6 +12,7 @@ import (
 	"slices"
 	"sort"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -469,16 +470,19 @@ func (p *EC2Plugin) checkPrivateDNS(ctx context.Context, reqCtx *RequestContext,
 }
 
 // --- Writing ---
+//
+// Every write goes through the request's [ec2WriteJournal], after every check has run; see that
+// type for the order.
 
 // addEndpointRoute writes the gateway endpoint's route to its prefix list into rtb.
-func (p *EC2Plugin) addEndpointRoute(ctx context.Context, rtb EC2RouteTable, vpceID, prefixListID string) error {
+func (p *EC2Plugin) addEndpointRoute(j *ec2WriteJournal, rtb EC2RouteTable, vpceID, prefixListID string) error {
 	rtb.Routes = append(rtb.Routes, EC2Route{
 		DestinationPrefixListID: prefixListID,
 		GatewayID:               vpceID,
 		State:                   ec2RouteActive,
 		Origin:                  ec2RouteOriginCreateRoute,
 	})
-	if err := p.putEC2Record(ctx, ec2RouteTableKey(rtb.AccountID, rtb.Region, rtb.RouteTableID), rtb); err != nil {
+	if err := j.put(ec2RouteTableKey(rtb.AccountID, rtb.Region, rtb.RouteTableID), rtb); err != nil {
 		return fmt.Errorf("ec2 VPC endpoint route: %w", err)
 	}
 	return nil
@@ -486,7 +490,7 @@ func (p *EC2Plugin) addEndpointRoute(ctx context.Context, rtb EC2RouteTable, vpc
 
 // removeEndpointRoute removes the gateway endpoint's route from the route table rtbID names. A
 // table that no longer exists, or no longer holds the route, has nothing to remove.
-func (p *EC2Plugin) removeEndpointRoute(ctx context.Context, reqCtx *RequestContext, rtbID, vpceID string) error {
+func (p *EC2Plugin) removeEndpointRoute(ctx context.Context, j *ec2WriteJournal, reqCtx *RequestContext, rtbID, vpceID string) error {
 	key := ec2RouteTableKey(reqCtx.AccountID, reqCtx.Region, rtbID)
 	rtb, found, err := p.loadRouteTable(ctx, key)
 	if err != nil {
@@ -495,7 +499,7 @@ func (p *EC2Plugin) removeEndpointRoute(ctx context.Context, reqCtx *RequestCont
 	if !found {
 		return nil
 	}
-	kept := rtb.Routes[:0]
+	kept := make([]EC2Route, 0, len(rtb.Routes))
 	for _, r := range rtb.Routes {
 		if r.GatewayID != vpceID {
 			kept = append(kept, r)
@@ -505,21 +509,28 @@ func (p *EC2Plugin) removeEndpointRoute(ctx context.Context, reqCtx *RequestCont
 		return nil
 	}
 	rtb.Routes = kept
-	if err := p.putEC2Record(ctx, key, rtb); err != nil {
+	if err := j.put(key, rtb); err != nil {
 		return fmt.Errorf("ec2 VPC endpoint route removal: %w", err)
 	}
 	return nil
 }
 
-// addEndpointInterface creates the endpoint's interface in subnet, holding explicit when the
-// request named an address for the subnet, and returns it. Its IDs come from the interface side
-// stream ([ec2InterfaceStream]).
-func (p *EC2Plugin) addEndpointInterface(
+// ec2PlannedEndpointInterface is an interface an endpoint request is to create: its address allocated in
+// the request's address transaction and its IDs drawn, with nothing yet written.
+type ec2PlannedEndpointInterface struct {
+	ifc EC2VpcEndpointInterface
+	rec EC2NetworkInterfaceRecord
+}
+
+// planEndpointInterface allocates the endpoint's interface in subnet an address — explicit when
+// the request named one for the subnet — and draws its IDs from the interface side stream
+// ([ec2InterfaceStream]). An allocation refusal is returned before anything is written.
+func (p *EC2Plugin) planEndpointInterface(
 	reqCtx *RequestContext, txn *ec2AddrTxn, ep EC2VpcEndpoint, subnet EC2Subnet, explicit string,
-) (EC2VpcEndpointInterface, error) {
+) (ec2PlannedEndpointInterface, error) {
 	addr, err := txn.allocate(subnet, explicit, "")
 	if err != nil {
-		return EC2VpcEndpointInterface{}, err
+		return ec2PlannedEndpointInterface{}, err
 	}
 	ids := reqCtx.IDs.Stream(ec2InterfaceStream)
 	eniID := generateENIID(ids)
@@ -530,44 +541,63 @@ func (p *EC2Plugin) addEndpointInterface(
 	rec.InterfaceType = ec2InterfaceTypeVpcEndpoint
 	rec.SecurityGroupIDs = ep.SecurityGroupIDs
 	rec.RequesterID = ec2VpcEndpointRequesterID
-	if err := p.putNetworkInterface(context.Background(), rec); err != nil {
-		return EC2VpcEndpointInterface{}, fmt.Errorf("ec2 VPC endpoint network interface: %w", err)
-	}
-	return EC2VpcEndpointInterface{SubnetID: subnet.SubnetID, AvailabilityZone: subnet.AvailabilityZone, NetworkInterfaceID: eniID}, nil
+	return ec2PlannedEndpointInterface{
+		ifc: EC2VpcEndpointInterface{SubnetID: subnet.SubnetID, AvailabilityZone: subnet.AvailabilityZone, NetworkInterfaceID: eniID},
+		rec: rec,
+	}, nil
 }
 
-// removeEndpointInterface deletes one of the endpoint's interfaces and releases its address.
-func (p *EC2Plugin) removeEndpointInterface(reqCtx *RequestContext, txn *ec2AddrTxn, ifc EC2VpcEndpointInterface) error {
-	ctx := context.Background()
-	rec, found, err := p.loadNetworkInterface(ctx, reqCtx.AccountID, reqCtx.Region, ifc.NetworkInterfaceID)
-	if err != nil {
-		return err
-	}
-	if !found {
-		return nil
-	}
-	if err := txn.release(rec.SubnetID, rec.addresses(), rec.NetworkInterfaceID); err != nil {
-		return err
-	}
-	if err := p.state.Delete(ctx, ec2Namespace, ec2ENIKey(reqCtx.AccountID, reqCtx.Region, rec.NetworkInterfaceID)); err != nil {
-		return fmt.Errorf("ec2 VPC endpoint network interface removal: %w", err)
+// writeEndpointInterface stores a planned interface.
+func (p *EC2Plugin) writeEndpointInterface(j *ec2WriteJournal, planned ec2PlannedEndpointInterface) error {
+	rec := planned.rec
+	if err := j.put(ec2ENIKey(rec.AccountID, rec.Region, rec.NetworkInterfaceID), rec); err != nil {
+		return fmt.Errorf("ec2 VPC endpoint network interface: %w", err)
 	}
 	return nil
 }
 
-// setEndpointInterfaceGroups gives each of the endpoint's interfaces its groups.
-func (p *EC2Plugin) setEndpointInterfaceGroups(reqCtx *RequestContext, ep EC2VpcEndpoint) error {
-	ctx := context.Background()
-	for _, ifc := range ep.Interfaces {
-		rec, found, err := p.loadNetworkInterface(ctx, reqCtx.AccountID, reqCtx.Region, ifc.NetworkInterfaceID)
+// planEndpointInterfaceRemoval releases the addresses of one of the endpoint's interfaces in the
+// request's address transaction and returns the key of its record, for the write phase to delete;
+// an interface no longer stored has no key.
+func (p *EC2Plugin) planEndpointInterfaceRemoval(reqCtx *RequestContext, txn *ec2AddrTxn, ifc EC2VpcEndpointInterface) (string, error) {
+	rec, found, err := p.loadNetworkInterface(context.Background(), reqCtx.AccountID, reqCtx.Region, ifc.NetworkInterfaceID)
+	if err != nil {
+		return "", err
+	}
+	if !found {
+		return "", nil
+	}
+	if err := txn.release(rec.SubnetID, rec.addresses(), rec.NetworkInterfaceID); err != nil {
+		return "", err
+	}
+	return ec2ENIKey(reqCtx.AccountID, reqCtx.Region, rec.NetworkInterfaceID), nil
+}
+
+// deleteEndpointInterfaces deletes the interface records keys names; an empty key is skipped.
+func (p *EC2Plugin) deleteEndpointInterfaces(j *ec2WriteJournal, keys []string) error {
+	for _, key := range keys {
+		if key == "" {
+			continue
+		}
+		if err := j.del(key); err != nil {
+			return fmt.Errorf("ec2 VPC endpoint network interface removal: %w", err)
+		}
+	}
+	return nil
+}
+
+// setEndpointInterfaceGroups gives each of interfaces the groups groups.
+func (p *EC2Plugin) setEndpointInterfaceGroups(j *ec2WriteJournal, reqCtx *RequestContext, interfaces []EC2VpcEndpointInterface, groups []string) error {
+	for _, ifc := range interfaces {
+		rec, found, err := p.loadNetworkInterface(j.ctx, reqCtx.AccountID, reqCtx.Region, ifc.NetworkInterfaceID)
 		if err != nil {
 			return err
 		}
 		if !found {
 			continue
 		}
-		rec.SecurityGroupIDs = ep.SecurityGroupIDs
-		if err := p.putNetworkInterface(ctx, rec); err != nil {
+		rec.SecurityGroupIDs = groups
+		if err := j.put(ec2ENIKey(rec.AccountID, rec.Region, rec.NetworkInterfaceID), rec); err != nil {
 			return fmt.Errorf("ec2 VPC endpoint network interface groups: %w", err)
 		}
 	}
@@ -575,11 +605,64 @@ func (p *EC2Plugin) setEndpointInterfaceGroups(reqCtx *RequestContext, ep EC2Vpc
 }
 
 // putVpcEndpoint writes one endpoint.
-func (p *EC2Plugin) putVpcEndpoint(reqCtx *RequestContext, ep EC2VpcEndpoint) error {
-	if err := p.putEC2Record(context.Background(), ec2VpcEndpointKey(reqCtx.AccountID, reqCtx.Region, ep.VpcEndpointID), ep); err != nil {
+func (p *EC2Plugin) putVpcEndpoint(j *ec2WriteJournal, reqCtx *RequestContext, ep EC2VpcEndpoint) error {
+	if err := j.put(ec2VpcEndpointKey(reqCtx.AccountID, reqCtx.Region, ep.VpcEndpointID), ep); err != nil {
 		return fmt.Errorf("ec2 VPC endpoint: %w", err)
 	}
 	return nil
+}
+
+// dropEndpointRouteTable removes rtbID from every endpoint associated with it, for a
+// DeleteRouteTable about to delete the table. The caller holds [EC2Plugin.sgMu].
+//
+// No AWS source says whether EC2 refuses deleting a route table a gateway endpoint is associated
+// with or drops the association; the Terraform AWS provider's sweepers delete route tables before
+// the endpoints using them. Substrate's reading is that the delete succeeds and the endpoint
+// stops listing the table, so aws_vpc_endpoint_route_table_association reads the association
+// gone rather than holding an ID that names nothing.
+func (p *EC2Plugin) dropEndpointRouteTable(ctx context.Context, j *ec2WriteJournal, reqCtx *RequestContext, rtbID string) error {
+	endpoints, err := p.loadVpcEndpoints(ctx, reqCtx)
+	if err != nil {
+		return err
+	}
+	for _, ep := range endpoints {
+		if !slices.Contains(ep.RouteTableIDs, rtbID) {
+			continue
+		}
+		ep.RouteTableIDs = slices.DeleteFunc(slices.Clone(ep.RouteTableIDs), func(id string) bool { return id == rtbID })
+		if err := p.putVpcEndpoint(j, reqCtx, ep); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// refuseEndpointRouteChange refuses a DeleteRoute or ReplaceRoute naming route in rtbID when a
+// gateway endpoint owns it. The PrivateLink guide's "Gateway endpoints" says of the routes an
+// endpoint adds, "you cannot modify or delete them. To add an endpoint route to a route table,
+// associate it with the gateway endpoint. We delete the endpoint route when you disassociate the
+// route table from the gateway endpoint or when you delete the gateway endpoint." No source
+// publishes the code or message EC2 answers, so both are substrate's own: InvalidParameterValue,
+// the code EC2 answers a DeleteRoute naming a table's local route with. A vpce- target that names
+// no stored endpoint is a Gateway Load Balancer endpoint's, which CreateRoute stores unresolved
+// ([EC2Plugin.resolveRouteTarget]), and is the caller's to change.
+func (p *EC2Plugin) refuseEndpointRouteChange(reqCtx *RequestContext, rtbID string, route EC2Route) error {
+	if !strings.HasPrefix(route.GatewayID, "vpce-") {
+		return nil
+	}
+	ep, found, err := p.loadVpcEndpoint(context.Background(), reqCtx, route.GatewayID)
+	if err != nil {
+		return err
+	}
+	if !found {
+		return nil
+	}
+	return &AWSError{
+		Code: "InvalidParameterValue",
+		Message: "The route to " + route.DestinationPrefixListID + " in route table " + rtbID + " belongs to VPC endpoint " +
+			ep.VpcEndpointID + "; remove the route table from the endpoint with ModifyVpcEndpoint instead.",
+		HTTPStatus: http.StatusBadRequest,
+	}
 }
 
 // --- CreateVpcEndpoint ---
@@ -774,35 +857,87 @@ func (p *EC2Plugin) createVpcEndpoint(reqCtx *RequestContext, req *AWSRequest) (
 		CreationTimestamp: p.tc.Now().UTC().Format(ec2VpcEndpointTimeFormat),
 		Tags:              c.tags,
 	}
-	for _, rtb := range tables {
-		if err := p.addEndpointRoute(ctx, rtb, ep.VpcEndpointID, pl.ID); err != nil {
-			return nil, err
-		}
-	}
+	w := ec2VpcEndpointWrites{addRoutes: tables, prefixListID: pl.ID}
 	if len(subnets) > 0 {
-		txn := p.beginAddrTxn(reqCtx)
-		defer txn.close()
+		// Every interface's address is allocated, and an allocation refusal answered, before
+		// anything is written.
+		w.txn = p.beginAddrTxn(reqCtx)
+		defer w.txn.close()
 		for _, subnet := range subnets {
-			ifc, err := p.addEndpointInterface(reqCtx, txn, ep, subnet, c.addresses[subnet.SubnetID])
+			planned, err := p.planEndpointInterface(reqCtx, w.txn, ep, subnet, c.addresses[subnet.SubnetID])
 			if err != nil {
 				return nil, err
 			}
-			ep.Interfaces = append(ep.Interfaces, ifc)
-		}
-		if err := txn.commit(); err != nil {
-			return nil, err
+			w.addENIs = append(w.addENIs, planned)
+			ep.Interfaces = append(ep.Interfaces, planned.ifc)
 		}
 	}
-	if err := p.putVpcEndpoint(reqCtx, ep); err != nil {
-		return nil, err
+	w.ep = ep
+	j := p.newWriteJournal(ctx)
+	if err := p.writeVpcEndpoint(j, reqCtx, w); err != nil {
+		return nil, j.fail(err)
+	}
+	if err := p.recordClientToken(reqCtx, token, ep.VpcEndpointID, nil); err != nil {
+		return nil, j.fail(err)
 	}
 	if err := ec2VpcEndpointProgressions.reset(ctx, p.state, ep.VpcEndpointID); err != nil {
 		return nil, fmt.Errorf("ec2 createVpcEndpoint reset progression: %w", err)
 	}
-	if err := p.recordClientToken(reqCtx, token, ep.VpcEndpointID, nil); err != nil {
-		return nil, err
-	}
 	return p.createVpcEndpointResponse(reqCtx, ep, token.value)
+}
+
+// ec2VpcEndpointWrites is what a checked endpoint request writes, in the order
+// [EC2Plugin.writeVpcEndpoint] writes it. Every address it allocates or releases is already in
+// txn, which is nil for a request that changes no interface's address.
+type ec2VpcEndpointWrites struct {
+	// ep is the endpoint as the request leaves it.
+	ep EC2VpcEndpoint
+
+	// removeRoutes names the route tables whose route to the endpoint goes, and addRoutes the
+	// tables that gain one, to prefixListID.
+	removeRoutes []string
+	addRoutes    []EC2RouteTable
+	prefixListID string
+
+	// removeENIKeys are the records of the interfaces the request removes, regroup the kept
+	// interfaces whose groups change to ep's, and addENIs the interfaces it creates.
+	removeENIKeys []string
+	regroup       []EC2VpcEndpointInterface
+	addENIs       []ec2PlannedEndpointInterface
+
+	txn *ec2AddrTxn
+}
+
+// writeVpcEndpoint makes the writes w describes through j, the address books last.
+func (p *EC2Plugin) writeVpcEndpoint(j *ec2WriteJournal, reqCtx *RequestContext, w ec2VpcEndpointWrites) error {
+	for _, id := range w.removeRoutes {
+		if err := p.removeEndpointRoute(j.ctx, j, reqCtx, id, w.ep.VpcEndpointID); err != nil {
+			return err
+		}
+	}
+	for _, rtb := range w.addRoutes {
+		if err := p.addEndpointRoute(j, rtb, w.ep.VpcEndpointID, w.prefixListID); err != nil {
+			return err
+		}
+	}
+	if err := p.deleteEndpointInterfaces(j, w.removeENIKeys); err != nil {
+		return err
+	}
+	if err := p.setEndpointInterfaceGroups(j, reqCtx, w.regroup, w.ep.SecurityGroupIDs); err != nil {
+		return err
+	}
+	for _, planned := range w.addENIs {
+		if err := p.writeEndpointInterface(j, planned); err != nil {
+			return err
+		}
+	}
+	if err := p.putVpcEndpoint(j, reqCtx, w.ep); err != nil {
+		return err
+	}
+	if w.txn != nil {
+		return j.commitAddresses(w.txn)
+	}
+	return nil
 }
 
 // createVpcEndpointResponse answers CreateVpcEndpoint for ep, with the state an observation would
@@ -957,19 +1092,8 @@ func (p *EC2Plugin) modifyVpcEndpoint(reqCtx *RequestContext, req *AWSRequest) (
 		}
 	}
 
-	// Every refusal has been decided; the writes follow.
-	for _, id := range ch.removeTables {
-		if err := p.removeEndpointRoute(ctx, reqCtx, id, ep.VpcEndpointID); err != nil {
-			return nil, err
-		}
-	}
-	ep.RouteTableIDs = slices.DeleteFunc(ep.RouteTableIDs, func(id string) bool { return slices.Contains(ch.removeTables, id) })
-	for _, rtb := range tables {
-		if err := p.addEndpointRoute(ctx, rtb, ep.VpcEndpointID, pl.ID); err != nil {
-			return nil, err
-		}
-		ep.RouteTableIDs = append(ep.RouteTableIDs, rtb.RouteTableID)
-	}
+	// Every refusal has been decided above, and every address the request allocates or releases
+	// is decided here, before the first write.
 	groups := slices.DeleteFunc(slices.Clone(ep.SecurityGroupIDs), func(id string) bool { return slices.Contains(ch.removeGroups, id) })
 	for _, id := range ch.addGroups {
 		if !slices.Contains(groups, id) {
@@ -978,30 +1102,35 @@ func (p *EC2Plugin) modifyVpcEndpoint(reqCtx *RequestContext, req *AWSRequest) (
 	}
 	groupsChanged := !slices.Equal(groups, ep.SecurityGroupIDs)
 	ep.SecurityGroupIDs = groups
-	if len(removed) > 0 || len(subnets) > 0 || groupsChanged {
-		txn := p.beginAddrTxn(reqCtx)
-		defer txn.close()
+	w := ec2VpcEndpointWrites{removeRoutes: ch.removeTables, addRoutes: tables, prefixListID: pl.ID}
+	if len(removed) > 0 || len(subnets) > 0 {
+		w.txn = p.beginAddrTxn(reqCtx)
+		defer w.txn.close()
 		for _, ifc := range removed {
-			if err := p.removeEndpointInterface(reqCtx, txn, ifc); err != nil {
-				return nil, err
-			}
-		}
-		ep.Interfaces = kept
-		if groupsChanged {
-			if err := p.setEndpointInterfaceGroups(reqCtx, ep); err != nil {
-				return nil, err
-			}
-		}
-		for _, subnet := range subnets {
-			ifc, err := p.addEndpointInterface(reqCtx, txn, ep, subnet, "")
+			key, err := p.planEndpointInterfaceRemoval(reqCtx, w.txn, ifc)
 			if err != nil {
 				return nil, err
 			}
-			ep.Interfaces = append(ep.Interfaces, ifc)
+			w.removeENIKeys = append(w.removeENIKeys, key)
 		}
-		if err := txn.commit(); err != nil {
-			return nil, err
+		for _, subnet := range subnets {
+			planned, err := p.planEndpointInterface(reqCtx, w.txn, ep, subnet, "")
+			if err != nil {
+				return nil, err
+			}
+			w.addENIs = append(w.addENIs, planned)
 		}
+	}
+	if groupsChanged {
+		w.regroup = kept
+	}
+	ep.Interfaces = kept
+	for _, planned := range w.addENIs {
+		ep.Interfaces = append(ep.Interfaces, planned.ifc)
+	}
+	ep.RouteTableIDs = slices.DeleteFunc(ep.RouteTableIDs, func(id string) bool { return slices.Contains(ch.removeTables, id) })
+	for _, rtb := range tables {
+		ep.RouteTableIDs = append(ep.RouteTableIDs, rtb.RouteTableID)
 	}
 	switch {
 	case resetPolicy:
@@ -1018,8 +1147,10 @@ func (p *EC2Plugin) modifyVpcEndpoint(reqCtx *RequestContext, req *AWSRequest) (
 	if dnsType != "" && !gateway {
 		ep.DNSRecordIPType = dnsType
 	}
-	if err := p.putVpcEndpoint(reqCtx, ep); err != nil {
-		return nil, err
+	w.ep = ep
+	j := p.newWriteJournal(ctx)
+	if err := p.writeVpcEndpoint(j, reqCtx, w); err != nil {
+		return nil, j.fail(err)
 	}
 	if err := ec2VpcEndpointProgressions.reset(ctx, p.state, ep.VpcEndpointID); err != nil {
 		return nil, fmt.Errorf("ec2 modifyVpcEndpoint reset progression: %w", err)
@@ -1055,6 +1186,7 @@ func (p *EC2Plugin) deleteVpcEndpoints(reqCtx *RequestContext, req *AWSRequest) 
 	defer p.sgMu.Unlock()
 	txn := p.beginAddrTxn(reqCtx)
 	defer txn.close()
+	var writes []ec2VpcEndpointWrites
 	for _, id := range ids {
 		ep, found, err := p.loadVpcEndpoint(ctx, reqCtx, id)
 		if err != nil {
@@ -1064,26 +1196,31 @@ func (p *EC2Plugin) deleteVpcEndpoints(reqCtx *RequestContext, req *AWSRequest) 
 			resp.Unsuccessful.Items = append(resp.Unsuccessful.Items, ec2VpcEndpointNotFoundItem(id))
 			continue
 		}
-		for _, rtbID := range ep.RouteTableIDs {
-			if err := p.removeEndpointRoute(ctx, reqCtx, rtbID, ep.VpcEndpointID); err != nil {
-				return nil, err
-			}
-		}
+		w := ec2VpcEndpointWrites{removeRoutes: ep.RouteTableIDs}
 		for _, ifc := range ep.Interfaces {
-			if err := p.removeEndpointInterface(reqCtx, txn, ifc); err != nil {
+			key, err := p.planEndpointInterfaceRemoval(reqCtx, txn, ifc)
+			if err != nil {
 				return nil, err
 			}
+			w.removeENIKeys = append(w.removeENIKeys, key)
 		}
 		ep.State = ec2VpcEndpointDeleted
-		if err := p.putVpcEndpoint(reqCtx, ep); err != nil {
-			return nil, err
-		}
-		if err := ec2VpcEndpointProgressions.reset(ctx, p.state, id); err != nil {
-			return nil, fmt.Errorf("ec2 deleteVpcEndpoints reset progression: %w", err)
+		w.ep = ep
+		writes = append(writes, w)
+	}
+	j := p.newWriteJournal(ctx)
+	for _, w := range writes {
+		if err := p.writeVpcEndpoint(j, reqCtx, w); err != nil {
+			return nil, j.fail(err)
 		}
 	}
-	if err := txn.commit(); err != nil {
-		return nil, err
+	if err := j.commitAddresses(txn); err != nil {
+		return nil, j.fail(err)
+	}
+	for _, w := range writes {
+		if err := ec2VpcEndpointProgressions.reset(ctx, p.state, w.ep.VpcEndpointID); err != nil {
+			return nil, fmt.Errorf("ec2 deleteVpcEndpoints reset progression: %w", err)
+		}
 	}
 	return ec2XMLResponse(http.StatusOK, resp)
 }

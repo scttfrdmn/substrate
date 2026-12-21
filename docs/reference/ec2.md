@@ -1440,8 +1440,14 @@ with the endpoint as its target, the shape AWS reports:
 </item>
 ```
 
-Removing the table from the endpoint, or deleting the endpoint, removes the route. A table that
-already routes the prefix list is `RouteAlreadyExists` / "route table rtb-… already has a route
+Removing the table from the endpoint, or deleting the endpoint, removes the route. The route is
+the endpoint's: the PrivateLink guide says of an endpoint's routes "you cannot modify or delete
+them", so `DeleteRoute` or `ReplaceRoute` naming one is `InvalidParameterValue`, with a code and
+message of substrate's own since no page publishes EC2's. A route to a Gateway Load Balancer
+endpoint, which `CreateRoute` stores as named, is replaced and deleted as any other route.
+Deleting a route table drops it from every endpoint associated with it, so the endpoint's
+`routeTableIdSet` names only tables that exist; no page says whether EC2 refuses that delete
+instead, so this is substrate's reading. A table that already routes the prefix list is `RouteAlreadyExists` / "route table rtb-… already has a route
 with destination-prefix-list-id pl-…", EC2's observed answer (eksctl-io/eksctl#2510). A
 `CreateRoute` naming a stored gateway or interface endpoint as its `VpcEndpointId` is
 `InvalidParameter`, since that target is "Supported for Gateway Load Balancer endpoints only"; see
@@ -1473,6 +1479,11 @@ with an `unsuccessful` item, `InvalidVpcEndpoint.NotFound`, and deletes the rest
 `pending`, `deleting` and the failure outcomes observable — see
 [Seeding a VPC endpoint progression](#seeding-a-vpc-endpoint-progression). A live endpoint holds
 its VPC against `DeleteVpc`; see [A VPC's dependents](#a-vpc-s-dependents).
+
+**All or nothing.** A create, modify or delete decides every refusal and every interface's address
+before it writes anything, so an address refused in one subnet leaves no interface in another. A
+store write that fails part way puts back what the request had already written, and the request
+answers a server error.
 
 **`ClientToken`.** A retry of `CreateVpcEndpoint` with the same token and parameters answers the
 endpoint first created and creates nothing; one with different parameters is

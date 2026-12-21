@@ -3477,7 +3477,8 @@ func (p *EC2Plugin) createRoute(reqCtx *RequestContext, req *AWSRequest) (*AWSRe
 // canonicalised as CreateRoute canonicalises it — the stored route is in canonical form — and then
 // matched exactly, "The value that you provide must match the CIDR of an existing route in the
 // table"; a destination no route carries is InvalidRoute.NotFound. The target is resolved the
-// way CreateRoute resolves it (#1187).
+// way CreateRoute resolves it (#1187). A gateway endpoint's route is the endpoint's to change and
+// is refused ([EC2Plugin.refuseEndpointRouteChange]).
 func (p *EC2Plugin) replaceRoute(reqCtx *RequestContext, req *AWSRequest) (*AWSResponse, error) {
 	p.sgMu.Lock()
 	defer p.sgMu.Unlock()
@@ -3509,6 +3510,9 @@ func (p *EC2Plugin) replaceRoute(reqCtx *RequestContext, req *AWSRequest) (*AWSR
 	found := false
 	for i := range rtb.Routes {
 		if dest.matches(rtb.Routes[i]) {
+			if err := p.refuseEndpointRouteChange(reqCtx, rtbID, rtb.Routes[i]); err != nil {
+				return nil, err
+			}
 			ec2SetRouteTarget(&rtb.Routes[i], target)
 			rtb.Routes[i].State = state
 			found = true
@@ -3670,7 +3674,8 @@ func (p *EC2Plugin) replaceRouteTableAssociation(reqCtx *RequestContext, req *AW
 // The IPv4 destination is canonicalised as CreateRoute stores it, so the 100.68.0.18/18 a route
 // was created with deletes the 100.68.0.0/18 it was stored as. A destination no route carries is
 // InvalidRoute.NotFound, whose client-error-table gloss reads "Ensure that you indicate the exact
-// CIDR range for the route in the request".
+// CIDR range for the route in the request". A gateway endpoint's route is the endpoint's to
+// remove and is refused ([EC2Plugin.refuseEndpointRouteChange]).
 func (p *EC2Plugin) deleteRoute(reqCtx *RequestContext, req *AWSRequest) (*AWSResponse, error) {
 	p.sgMu.Lock()
 	defer p.sgMu.Unlock()
@@ -3695,6 +3700,10 @@ func (p *EC2Plugin) deleteRoute(reqCtx *RequestContext, req *AWSRequest) (*AWSRe
 	for _, r := range rtb.Routes {
 		if !dest.matches(r) {
 			newRoutes = append(newRoutes, r)
+			continue
+		}
+		if err := p.refuseEndpointRouteChange(reqCtx, rtbID, r); err != nil {
+			return nil, err
 		}
 	}
 	if len(newRoutes) == len(rtb.Routes) {
