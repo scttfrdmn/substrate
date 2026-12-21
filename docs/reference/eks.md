@@ -66,6 +66,12 @@ for Kubernetes 1.33 and later, outbound all traffic to itself. Its description i
 observed setting; the page publishes none. `DescribeSecurityGroups` and the Terraform EKS module's
 lookups find it, and deleting the cluster deletes it.
 
+The group is deleted by the rule `DeleteSecurityGroup` applies. While another group's rule in the
+VPC references it, or a network interface or instance uses it, DeleteCluster still completes, and
+the group is left behind with its tags, as EKS is observed leaving it. Its owner deletes it with
+`DeleteSecurityGroup` once nothing uses it, and until then `DeleteVpc` answers
+`DependencyViolation`.
+
 ## A node group is a name, not an Auto Scaling group
 
 A managed node group reports the Auto Scaling group name EKS would give it, but substrate creates no

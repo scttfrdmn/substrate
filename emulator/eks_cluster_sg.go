@@ -70,8 +70,9 @@ func (p *EKSPlugin) createClusterSG(reqCtx *RequestContext, c *EKSCluster) (stri
 	})
 }
 
-// deleteClusterSG deletes a cluster's security group. An empty ID — a cluster recorded without one —
-// deletes nothing.
+// deleteClusterSG deletes a cluster's security group, unless something still uses it, in which case
+// it is left behind as EKS leaves it ([EC2Plugin.deleteServiceSecurityGroup]). An empty ID — a
+// cluster recorded without one — deletes nothing.
 func (p *EKSPlugin) deleteClusterSG(reqCtx *RequestContext, sgID string) error {
 	if sgID == "" {
 		return nil

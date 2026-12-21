@@ -73,18 +73,43 @@ func (p *EC2Plugin) createServiceSecurityGroup(reqCtx *RequestContext, sgID stri
 	return sgID, nil
 }
 
-// deleteServiceSecurityGroup removes a group a service created, as the service's own delete does.
-// A group already gone is not an error. Unlike DeleteSecurityGroup it does not refuse a group still
-// referenced: the service deleting it is the one that created it, and EKS's cluster deletion
-// publishes no refusal on that ground.
+// deleteServiceSecurityGroup removes a group a service created, as the service's own delete does. A
+// group already gone is not an error. A group still in use is left in place, by the rule
+// DeleteSecurityGroup applies: "If you attempt to delete a security group that is associated with an
+// instance or network interface, is referenced by another security group in the same VPC, or has a
+// VPC association, the operation fails with DependencyViolation" (API_DeleteSecurityGroup). The
+// service's own delete does not fail on that refusal: EKS completes DeleteCluster and leaves the
+// cluster security group behind, still tagged, for its owner to delete once nothing uses it
+// (observed, hashicorp/terraform-provider-aws#20925, eksctl-io/eksctl#5135). Leaving it keeps
+// another group's rule from naming a group that does not exist. It holds sgMu, as
+// DeleteSecurityGroup does, and takes no other EC2 lock.
 func (p *EC2Plugin) deleteServiceSecurityGroup(reqCtx *RequestContext, sgID string) error {
 	if sgID == "" {
 		return nil
 	}
 	p.sgMu.Lock()
 	defer p.sgMu.Unlock()
+	ctx := context.Background()
 	key := "sg:" + reqCtx.AccountID + "/" + reqCtx.Region + "/" + sgID
-	if err := p.state.Delete(context.Background(), ec2Namespace, key); err != nil {
+	raw, err := p.state.Get(ctx, ec2Namespace, key)
+	if err != nil {
+		return fmt.Errorf("ec2 delete service security group get: %w", err)
+	}
+	if raw == nil {
+		return nil
+	}
+	var sg EC2SecurityGroup
+	if err := json.Unmarshal(raw, &sg); err != nil {
+		return fmt.Errorf("ec2 delete service security group unmarshal: %w", err)
+	}
+	inUse, err := p.securityGroupInUse(reqCtx, sg)
+	if err != nil {
+		return err
+	}
+	if inUse {
+		return nil
+	}
+	if err := p.state.Delete(ctx, ec2Namespace, key); err != nil {
 		return fmt.Errorf("ec2 delete service security group: %w", err)
 	}
 	return nil

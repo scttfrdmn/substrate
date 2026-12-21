@@ -437,3 +437,30 @@ func eksJSONReader(t *testing.T, body any) io.Reader {
 	require.NoError(t, err)
 	return strings.NewReader(string(raw))
 }
+
+// TestEKS_AReferencedClusterSecurityGroupOutlivesItsCluster checks that a cluster security group
+// another group's rule references is left behind by DeleteCluster, as EKS leaves it, so the rule
+// never names a group that does not exist, and that its owner can delete it once the rule is gone.
+func TestEKS_AReferencedClusterSecurityGroupOutlivesItsCluster(t *testing.T) {
+	t.Parallel()
+	e := newEKSEnv(t)
+	c := e.cluster("referenced", nil)
+	sgID := c["resourcesVpcConfig"].(map[string]any)["clusterSecurityGroupId"].(string)
+	var nodes struct {
+		ID string `xml:"groupId"`
+	}
+	e.ec2XML("CreateSecurityGroup", map[string]string{"GroupName": "nodes", "GroupDescription": "nodes", "VpcId": e.vpc}, &nodes)
+	rule := map[string]string{"GroupId": nodes.ID, "IpPermissions.1.IpProtocol": "tcp", "IpPermissions.1.FromPort": "443",
+		"IpPermissions.1.ToPort": "443", "IpPermissions.1.Groups.1.GroupId": sgID}
+	e.ec2XML("AuthorizeSecurityGroupIngress", rule, nil)
+
+	e.ok("DELETE", "/clusters/referenced", nil)
+	e.refused(404, "ResourceNotFoundException", "GET", "/clusters/referenced", nil)
+	body := e.ec2XML("DescribeSecurityGroups", map[string]string{"Filter.1.Name": "group-id", "Filter.1.Value.1": sgID}, nil)
+	assert.Contains(t, string(body), sgID, "the referenced group is left behind")
+
+	e.ec2XML("RevokeSecurityGroupIngress", rule, nil)
+	e.ec2XML("DeleteSecurityGroup", map[string]string{"GroupId": sgID}, nil)
+	body = e.ec2XML("DescribeSecurityGroups", map[string]string{"Filter.1.Name": "group-id", "Filter.1.Value.1": sgID}, nil)
+	assert.NotContains(t, string(body), sgID)
+}
