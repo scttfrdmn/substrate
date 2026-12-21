@@ -497,14 +497,15 @@ func ec2ResolveSnapshotSizes(
 // the AMI device whose name it carries, and every AMI device it does not name is launched as the
 // AMI states it.
 type ec2ImageDevices struct {
-	// root is the AMI's root device: its RootDeviceName, else /dev/sda1, the name
-	// [EC2Plugin.describeImages] gives the root it reports for an AMI with no recorded mapping.
+	// root is the AMI's root device: its RootDeviceName, else the one [ec2UnrecordedImageRoot]
+	// picks from its mapping.
 	root string
 
 	// recorded reports whether the AMI records a RootDeviceName. One that records none — a
 	// RegisterImage that sent none, or an AMI imaged from an instance whose own AMI recorded
-	// none — has no device to compare a request's against, so either spelling AWS gives for a
-	// root device configures its root; see [ec2ImageDevices.isRoot].
+	// none — has no device to compare a request's against, so a request mapping at either
+	// spelling AWS gives for a root device configures its root unless the AMI holds a device of
+	// that name; see [ec2ImageDevices.isRoot].
 	recorded bool
 
 	// devices are the AMI's EBS devices in its mapping's order, then its root when no EBS entry
@@ -519,6 +520,15 @@ type ec2ImageDevices struct {
 // encryption the mapping's or its snapshot's. The root a mapping does not hold takes the AMI's
 // root snapshot, which is how a CreateImage AMI, which records no mapping, still launches a root
 // volume the size of the one it was imaged from.
+//
+// A device whose entry states no DeleteOnTermination is deleted on termination. The "Preserve
+// data when an instance is terminated" page says "The default value at launch for an EBS volume
+// is determined by the DeleteOnTermination attribute set on the AMI", and its default-behavior
+// table gives a data volume attached at launch through the CLI "Delete": an AMI's mapping is
+// written through RegisterImage, an API call, so its unstated attribute is the API's. The
+// "Block device mappings" page gives "false for attached volumes" instead; a launch's own data
+// volumes keep that default ([ec2VolumeFromMapping]), but a device the request never named is
+// one the caller has no reason to expect to outlive the instance, so the AMI's take the API's.
 func ec2ImageDevicesFor(img EC2Image, resolveSnapshot func(string) (EC2Snapshot, bool)) ec2ImageDevices {
 	complete := func(bdm EC2BlockDeviceMapping) EC2BlockDeviceMapping {
 		snap, found := EC2Snapshot{}, false
@@ -532,15 +542,18 @@ func ec2ImageDevicesFor(img EC2Image, resolveSnapshot func(string) (EC2Snapshot,
 			}
 		}
 		bdm.Encrypted = bdm.Encrypted || (found && snap.Encrypted)
+		if bdm.DeleteOnTermination == "" {
+			bdm.DeleteOnTermination = "true"
+		}
 		return bdm
 	}
 	d := ec2ImageDevices{root: img.RootDeviceName, recorded: img.RootDeviceName != ""}
 	if !d.recorded {
-		d.root = ec2RootDeviceSDA1
+		d.root = ec2UnrecordedImageRoot(img)
 	}
 	rootMapped := false
 	for _, bdm := range img.BlockDeviceMappings {
-		if !ec2CreatesEBSVolume(bdm) || bdm.VirtualName != "" || bdm.DeviceName == "" {
+		if !ec2ImageEBSDevice(bdm) {
 			continue
 		}
 		rootMapped = rootMapped || bdm.DeviceName == d.root
@@ -558,6 +571,37 @@ func ec2ImageDevicesFor(img EC2Image, resolveSnapshot func(string) (EC2Snapshot,
 	return d
 }
 
+// ec2ImageEBSDevice reports whether an AMI mapping entry is an EBS device a launch creates a
+// volume for: one with a device name that is neither suppressed nor an instance store volume.
+func ec2ImageEBSDevice(bdm EC2BlockDeviceMapping) bool {
+	return ec2CreatesEBSVolume(bdm) && bdm.VirtualName == "" && bdm.DeviceName != ""
+}
+
+// ec2UnrecordedImageRoot picks the root device of an AMI that records no RootDeviceName: the
+// device holding its root snapshot, which [ec2RootMappingSnapshot] chose and DeleteSnapshot's
+// in-use rule already treats as the root device's; else its one EBS device at a root spelling;
+// else /dev/sda1, the name [EC2Plugin.describeImages] gives the root it reports for an AMI with
+// no recorded mapping. Exactly one device is the root, so an AMI mapping both spellings
+// launches both.
+func ec2UnrecordedImageRoot(img EC2Image) string {
+	var spelled []string
+	for _, bdm := range img.BlockDeviceMappings {
+		if !ec2ImageEBSDevice(bdm) {
+			continue
+		}
+		if img.SnapshotID != "" && bdm.SnapshotID == img.SnapshotID {
+			return bdm.DeviceName
+		}
+		if ec2IsRootDevice(bdm.DeviceName) && !slices.Contains(spelled, bdm.DeviceName) {
+			spelled = append(spelled, bdm.DeviceName)
+		}
+	}
+	if len(spelled) == 1 {
+		return spelled[0]
+	}
+	return ec2RootDeviceSDA1
+}
+
 // device returns the AMI's device named name.
 func (d ec2ImageDevices) device(name string) (EC2BlockDeviceMapping, bool) {
 	for _, dev := range d.devices {
@@ -569,9 +613,68 @@ func (d ec2ImageDevices) device(name string) (EC2BlockDeviceMapping, bool) {
 }
 
 // isRoot reports whether a launch mapping at device configures the root volume: device is the
-// AMI's root device, or, for an AMI that records none, either root spelling ([ec2IsRootDevice]).
+// AMI's root device, or, for an AMI that records none, either root spelling ([ec2IsRootDevice])
+// at which the AMI holds no device of its own. A mapping at one of the AMI's own devices
+// overrides that device, so on an AMI mapping both spellings the one that is not its root is a
+// data volume.
 func (d ec2ImageDevices) isRoot(device string) bool {
-	return device == d.root || (!d.recorded && ec2IsRootDevice(device))
+	if device == d.root {
+		return true
+	}
+	if d.recorded || !ec2IsRootDevice(device) {
+		return false
+	}
+	_, onImage := d.device(device)
+	return !onImage
+}
+
+// lookupName is the AMI device a launch mapping at device names: device itself, or the AMI's
+// root device for a mapping that names none, which lands there.
+func (d ec2ImageDevices) lookupName(device string) string {
+	if device == "" {
+		return d.root
+	}
+	return device
+}
+
+// ec2CheckImageDeviceSnapshots applies [ec2CheckMappingSnapshot]'s existence and state rules to
+// the snapshot behind each AMI device a launch with mappings creates a volume from, so an AMI
+// device whose snapshot was deleted or is not yet completed is refused with the errors a request
+// mapping naming that snapshot gets, rather than launched as a default volume. RegisterImage
+// checks only that a snapshot exists, and DeleteSnapshot refuses only the root device's, so
+// either state is reachable for a registered AMI.
+//
+// A device is skipped when the request replaces it: a NoDevice or instance store mapping at its
+// name, a mapping there naming a snapshot of its own, or, for the root device, a root the request
+// configures at another device. The size rule is not reapplied, because RegisterImage already
+// applied it and a snapshot's size does not change.
+func ec2CheckImageDeviceSnapshots(
+	image ec2ImageDevices,
+	mappings []EC2BlockDeviceMapping,
+	resolveSnapshot func(string) (EC2Snapshot, bool),
+	observeSnapshot func(EC2Snapshot) (ec2SnapshotObservation, error),
+) *AWSError {
+	root := image.rootFor(mappings)
+	for _, dev := range image.devices {
+		if dev.SnapshotID == "" {
+			continue
+		}
+		if dev.DeviceName == image.root && root != image.root {
+			continue
+		}
+		replaced := slices.ContainsFunc(mappings, func(bdm EC2BlockDeviceMapping) bool {
+			return image.lookupName(bdm.DeviceName) == dev.DeviceName &&
+				(!ec2CreatesEBSVolume(bdm) || bdm.VirtualName != "" || bdm.SnapshotID != "")
+		})
+		if replaced {
+			continue
+		}
+		dev.VolumeSize = 0
+		if awsErr := ec2CheckMappingSnapshot(dev, resolveSnapshot, observeSnapshot); awsErr != nil {
+			return awsErr
+		}
+	}
+	return nil
 }
 
 // rootFor returns the device a launch with mappings puts its root volume at: the device of the
@@ -623,7 +726,10 @@ func ec2InheritImageDevices(mappings []EC2BlockDeviceMapping, image ec2ImageDevi
 	copy(out, mappings)
 	for i := range out {
 		bdm := &out[i]
-		ami, onImage := image.device(bdm.DeviceName)
+		// A mapping naming no device lands on the root device, so it overrides the AMI's root and
+		// takes what it leaves unset from it. Its name stays empty for [ec2LaunchVolumesFor],
+		// whose ID draws read the names the request sent.
+		ami, onImage := image.device(image.lookupName(bdm.DeviceName))
 		if !onImage || bdm.NoDevice || bdm.VirtualName != "" || bdm.SnapshotID != "" {
 			continue
 		}
@@ -740,8 +846,9 @@ const ec2LaunchVolumeStream = "ebs"
 // rule, so on an AMI whose root is /dev/xvda a mapping at /dev/sda1 adds a volume.
 //
 // DeleteOnTermination defaults to **true for the root volume and false for a data
-// volume**, and that split is substrate's resolution of a conflict between two
-// current AWS pages rather than a value either one simply states (#675).
+// volume the request declares**, and that split is substrate's resolution of a conflict
+// between two current AWS pages rather than a value either one simply states (#675). A device
+// taken from the AMI's mapping defaults to true; see [ec2ImageDevicesFor].
 //
 // The API reference documents no default for EbsBlockDevice.DeleteOnTermination at
 // all. Of the two guide pages that do, block-device-mapping-concepts gives exactly
@@ -820,8 +927,10 @@ func ec2LaunchVolumesFor(
 		root.SnapshotID = ""
 		volumes = append(volumes, ec2VolumeFromMapping(rootID, inst, root, true, tags, now))
 	}
+	// The AMI's root device is either named by a mapping, replaced by a root a mapping configures
+	// at another device, or synthesized above, so it is never launched here.
 	for _, dev := range image.devices {
-		if named[dev.DeviceName] || image.isRoot(dev.DeviceName) {
+		if named[dev.DeviceName] || dev.DeviceName == image.root {
 			continue
 		}
 		dev.SnapshotID = ""

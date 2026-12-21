@@ -2278,8 +2278,10 @@ for the root gets a synthesized one at the **AMI's root device** — the
 `/dev/sda1` on Windows and Ubuntu, and a registered AMI's own `RootDeviceName`. It is sized
 and typed as the AMI's mapping for that device states, else 8 GiB `gp2`. A mapping that
 names the AMI's root device configures that root volume instead of adding a device beside
-it, which is AWS's own rule for a mapping whose device name the AMI's mapping already uses;
-a mapping naming no device at all is the root too.
+it, which is AWS's own rule for a mapping whose device name the AMI's mapping already uses.
+A mapping naming no device at all lands on the root device too, and so takes what it leaves
+unset — the size, type and encryption — from the AMI's root. The API reference marks
+`BlockDeviceMapping.DeviceName` "Required: No", so such a mapping is accepted.
 
 **The AMI's other devices are launched as well** (#1786). The user guide: "By default, an
 instance that you launch includes any storage devices specified in the block device mapping
@@ -2290,14 +2292,31 @@ instance, unless the request names that device: a mapping there
 `NoDevice` leaves it out. A request's mapping at a device the AMI does not name is added
 beside them. The bundled AMIs carry no mapping, so a launch from one gets its root alone.
 
+An AMI device whose entry states no `DeleteOnTermination` is **deleted with the instance**,
+and one whose entry states `false` survives it. The [termination page][preserve-volumes] says
+"The default value at launch for an EBS volume is determined by the `DeleteOnTermination`
+attribute set on the AMI", and its table gives a data volume attached at launch through the
+CLI as Delete. An AMI's mapping is written through `RegisterImage`, an API call, so its
+unstated attribute is the API's. The request's own data volumes keep the preserving default
+below.
+
+The AMI's devices are held to the same snapshot rules as the request's mappings: a device
+whose snapshot was deleted (`DeleteSnapshot` refuses only the root device's) is
+`InvalidSnapshot.NotFound`, and one whose snapshot is not `completed` is `IncorrectState`,
+before anything is written. A request that replaces the device — `NoDevice`, an instance store
+mapping, or a mapping naming its own snapshot — does not need it. An override that names no
+snapshot of its own still does, because it takes the device's configuration.
+
 Root devices are recognized **by the AMI's root device name**, so a mapping at `/dev/sda1`
 on an AMI whose root is `/dev/xvda` adds a data volume, whose `DeleteOnTermination` defaults
 to `false`, beside the synthesized root. To configure the root, name the device
 `DescribeImages` reports. An AMI that records no root device — one `RegisterImage` was sent
-no `RootDeviceName` for — has nothing to compare a mapping against, so either spelling AWS's
-device-naming reference gives for the HVM root ("Differs by AMI — `/dev/sda1` or
-`/dev/xvda`") configures its root, and a synthesized root sits at `/dev/sda1`, the device
-`DescribeImages` reports for it.
+no `RootDeviceName` for — has one device taken as its root: the device holding its root
+snapshot, else its one EBS device at either spelling AWS's device-naming reference gives for
+the HVM root ("Differs by AMI — `/dev/sda1` or `/dev/xvda`"), else a synthesized root at
+`/dev/sda1`, the device `DescribeImages` reports for it. Every other device it maps is
+launched, so an AMI mapping both spellings gets both. A request mapping at either spelling
+configures that AMI's root unless the AMI has a device of that name, which it then overrides.
 
 The instance reports that device as `rootDeviceName`, with `rootDeviceType` `ebs`, and
 `DescribeInstanceAttribute` reads `rootDeviceName` back; both answer the `root-device-name`
@@ -2314,8 +2333,9 @@ configure — takes its ID from a separate stream, so a recorded launch replays 
 instance, interface and volume IDs.
 
 `DeleteOnTermination` defaults to **`true` for the root volume and `false` for a
-data volume**, and that split is substrate's resolution of a conflict between two
-current AWS pages rather than a value either one simply states.
+data volume** the request declares, and that split is substrate's resolution of a conflict
+between two current AWS pages rather than a value either one simply states. A device taken
+from the AMI's own mapping defaults to `true`, as described above.
 
 The API reference documents no default for `EbsBlockDevice.DeleteOnTermination` at
 all — its only pointer on the subject is a link that no longer resolves to the
@@ -2328,8 +2348,9 @@ content it cites. Two guide pages do, and they disagree:
 
 Substrate previously followed the second page and applied `true` to every
 launch-created volume. The split wins now for two reasons. Both pages agree that the real
-launch default comes from the **AMI's own block device mapping**, and substrate's
-AMIs carry none to inherit — so the value is substrate's choice either way, and the
+launch default comes from the **AMI's own block device mapping**, and a device the request
+declares that the AMI does not map has none to inherit — so the value is substrate's choice
+either way, and the
 non-destructive side of a genuine ambiguity is the one a test emulator should take:
 a volume wrongly preserved is visible and correctable, while one wrongly deleted is
 gone and the caller learns of it by its absence rather than by an error. And a

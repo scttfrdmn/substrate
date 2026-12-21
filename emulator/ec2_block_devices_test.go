@@ -381,6 +381,7 @@ func TestEC2LaunchVolumes_FromTheAMI(t *testing.T) {
 			{DeviceName: "/dev/sda1", SnapshotID: "snap-0000000000000001a"},
 			{DeviceName: "/dev/sdh", SnapshotID: "snap-0000000000000002b", VolumeType: "gp3", DeleteOnTermination: "true"},
 			{DeviceName: "/dev/sdj", VolumeSize: 100},
+			{DeviceName: "/dev/sdl", VolumeSize: 7, DeleteOnTermination: "false"},
 			{DeviceName: "/dev/sdb", VirtualName: "ephemeral0"},
 			{DeviceName: "/dev/sdk", NoDevice: true},
 		},
@@ -425,12 +426,26 @@ func TestEC2LaunchVolumes_FromTheAMI(t *testing.T) {
 			root:     "/dev/xvda",
 		},
 		{
+			// It lands on the AMI's root device, so it overrides that device and keeps what it
+			// leaves unset: the root snapshot's size and its encryption.
+			name: "a mapping naming no device inherits the AMI's root",
+			img: emulator.EC2Image{RootDeviceName: "/dev/xvda", BlockDeviceMappings: []emulator.EC2BlockDeviceMapping{
+				{DeviceName: "/dev/xvda", SnapshotID: "snap-0000000000000002b"},
+			}},
+			mappings: []emulator.EC2BlockDeviceMapping{{VolumeType: "gp3"}},
+			want:     []wantVol{{"/dev/xvda", 12, "gp3", true, true}},
+			root:     "/dev/xvda",
+		},
+		{
+			// A device whose entry states no DeleteOnTermination is deleted with the instance; one
+			// that states false is kept.
 			name: "the AMI's EBS devices are launched as it states them",
 			img:  withDevices,
 			want: []wantVol{
 				{"/dev/sda1", 30, "gp2", true, false},
 				{"/dev/sdh", 12, "gp3", true, true},
-				{"/dev/sdj", 100, "gp2", false, false},
+				{"/dev/sdj", 100, "gp2", true, false},
+				{"/dev/sdl", 7, "gp2", false, false},
 			},
 			root: "/dev/sda1",
 		},
@@ -446,6 +461,7 @@ func TestEC2LaunchVolumes_FromTheAMI(t *testing.T) {
 				{"/dev/sdh", 300, "gp3", true, true},
 				{"/dev/sdf", 5, "gp2", false, false},
 				{"/dev/sda1", 30, "gp2", true, false},
+				{"/dev/sdl", 7, "gp2", false, false},
 			},
 			root: "/dev/sda1",
 		},
@@ -456,7 +472,10 @@ func TestEC2LaunchVolumes_FromTheAMI(t *testing.T) {
 				{DeviceName: "/dev/sdh", VirtualName: "ephemeral1"},
 				{DeviceName: "/dev/sdj", VirtualName: "ephemeral2"},
 			},
-			want: []wantVol{{"/dev/sda1", 30, "gp2", true, false}},
+			want: []wantVol{
+				{"/dev/sda1", 30, "gp2", true, false},
+				{"/dev/sdl", 7, "gp2", false, false},
+			},
 			root: "/dev/sda1",
 		},
 		{
@@ -476,14 +495,55 @@ func TestEC2LaunchVolumes_FromTheAMI(t *testing.T) {
 			root:     "/dev/xvda",
 		},
 		{
-			name: "an AMI recording no root device keeps its mapping's root spelling as the root",
+			name: "an AMI recording no root device roots at its one device at a root spelling",
 			img: emulator.EC2Image{BlockDeviceMappings: []emulator.EC2BlockDeviceMapping{
 				{DeviceName: "/dev/xvda", VolumeSize: 16},
 				{DeviceName: "/dev/sdh", VolumeSize: 4},
 			}},
 			want: []wantVol{
-				{"/dev/sda1", 8, "gp2", true, false},
-				{"/dev/sdh", 4, "gp2", false, false},
+				{"/dev/xvda", 16, "gp2", true, false},
+				{"/dev/sdh", 4, "gp2", true, false},
+			},
+			root: "/dev/xvda",
+		},
+		{
+			// The device holding the AMI's root snapshot is its root, and the other spelling is a
+			// data device it launches too.
+			name: "an AMI recording no root device and mapping both spellings launches both",
+			img: emulator.EC2Image{SnapshotID: "snap-0000000000000001a", BlockDeviceMappings: []emulator.EC2BlockDeviceMapping{
+				{DeviceName: "/dev/xvda", VolumeSize: 20},
+				{DeviceName: "/dev/sda1", SnapshotID: "snap-0000000000000001a"},
+			}},
+			want: []wantVol{
+				{"/dev/sda1", 30, "gp2", true, false},
+				{"/dev/xvda", 20, "gp2", true, false},
+			},
+			root: "/dev/sda1",
+		},
+		{
+			name: "an AMI recording no root device, mapping both spellings and no root snapshot, roots at /dev/sda1",
+			img: emulator.EC2Image{BlockDeviceMappings: []emulator.EC2BlockDeviceMapping{
+				{DeviceName: "/dev/xvda", VolumeSize: 20},
+				{DeviceName: "/dev/sda1", VolumeSize: 10},
+			}},
+			want: []wantVol{
+				{"/dev/sda1", 10, "gp2", true, false},
+				{"/dev/xvda", 20, "gp2", true, false},
+			},
+			root: "/dev/sda1",
+		},
+		{
+			// A mapping at the AMI's data device of the other spelling overrides that device
+			// rather than configuring the root.
+			name: "a mapping at an unrecorded AMI's other-spelling device overrides it",
+			img: emulator.EC2Image{SnapshotID: "snap-0000000000000001a", BlockDeviceMappings: []emulator.EC2BlockDeviceMapping{
+				{DeviceName: "/dev/xvda", VolumeSize: 20},
+				{DeviceName: "/dev/sda1", SnapshotID: "snap-0000000000000001a"},
+			}},
+			mappings: []emulator.EC2BlockDeviceMapping{{DeviceName: "/dev/xvda", VolumeSize: 50, VolumeSizeRaw: "50"}},
+			want: []wantVol{
+				{"/dev/xvda", 50, "gp2", true, false},
+				{"/dev/sda1", 30, "gp2", true, false},
 			},
 			root: "/dev/sda1",
 		},
@@ -495,7 +555,7 @@ func TestEC2LaunchVolumes_FromTheAMI(t *testing.T) {
 			}},
 			want: []wantVol{
 				{"/dev/xvda", 8, "gp2", true, false},
-				{"/dev/sdh", 9, "gp2", false, false},
+				{"/dev/sdh", 9, "gp2", true, false},
 			},
 			root: "/dev/xvda",
 		},

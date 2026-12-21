@@ -1013,6 +1013,12 @@ func (p *EC2Plugin) launchInstancesLocked(
 	if awsErr := ec2CheckBlockDeviceMappings(blockDeviceMappings, resolveSnapshot, p.peekSnapshotStatus); awsErr != nil {
 		return nil, "", nil, awsErr
 	}
+	// The AMI's own devices are checked by the same snapshot rules, here for the same reason: before
+	// the first write and the first ID draw, so a refused launch leaves nothing a replay would
+	// have to reproduce.
+	if awsErr := ec2CheckImageDeviceSnapshots(imageDevices, blockDeviceMappings, resolveSnapshot, p.peekSnapshotStatus); awsErr != nil {
+		return nil, "", nil, awsErr
+	}
 
 	// A mapping that names a snapshot and no size takes the snapshot's, which the
 	// validation above has just established exists. It happens here rather than inside
