@@ -89,7 +89,7 @@ func ec2InstanceWithDataVolume(t *testing.T, ts *httptest.Server, dataGiB int) (
 	}, nil)
 
 	for device, volumeID := range ec2InstanceVolumesByDevice(t, ts, instanceID) {
-		if device == "/dev/sda1" {
+		if device == "/dev/xvda" { // the bundled Amazon Linux AMI's root device
 			rootVolumeID = volumeID
 		}
 	}
@@ -141,10 +141,10 @@ func TestEC2_CreateSnapshots_SnapshotsEveryAttachedVolume(t *testing.T) {
 	})
 	require.Len(t, got, 2, "one snapshot per attached volume")
 
-	assert.Equal(t, rootVolumeID, got[0].VolumeID, "/dev/sda1 sorts before /dev/sdb")
-	assert.Equal(t, int64(8), got[0].VolumeSize, "the root volume's own size")
-	assert.Equal(t, dataVolumeID, got[1].VolumeID)
-	assert.Equal(t, int64(20), got[1].VolumeSize, "the data volume's, not the root's")
+	assert.Equal(t, dataVolumeID, got[0].VolumeID, "/dev/sdb sorts before /dev/xvda")
+	assert.Equal(t, int64(20), got[0].VolumeSize, "the data volume's, not the root's")
+	assert.Equal(t, rootVolumeID, got[1].VolumeID)
+	assert.Equal(t, int64(8), got[1].VolumeSize, "the root volume's own size")
 
 	for i, snap := range got {
 		assert.Contains(t, snap.SnapshotID, "snap-", "item %d", i)

@@ -373,7 +373,7 @@ func TestEC2_CreateImage_SnapshotSizeIsTheRootVolume(t *testing.T) {
 		"Action":   "RunInstances",
 		"ImageId":  ec2TestImage,
 		"MinCount": "1", "MaxCount": "1",
-		"BlockDeviceMapping.1.DeviceName":     "/dev/sda1",
+		"BlockDeviceMapping.1.DeviceName":     "/dev/xvda",
 		"BlockDeviceMapping.1.Ebs.VolumeSize": "40",
 	}, &run)
 	require.NotEmpty(t, run.InstanceID)

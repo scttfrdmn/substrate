@@ -996,15 +996,52 @@ func ParseBlockDeviceMappingsForTest(params map[string]string, prefix string) []
 
 // LaunchVolumesForTest wraps ec2LaunchVolumesFor, taking the two instance fields the
 // resolution actually reads rather than a whole EC2Instance, so a test states only
-// what it is asserting about.
+// what it is asserting about. The AMI records no root device and no mapping, so either root
+// spelling configures the root; [LaunchVolumesFromImageForTest] names the AMI.
 func LaunchVolumesForTest(instanceID, availabilityZone string, mappings []EC2BlockDeviceMapping) []EC2Volume {
+	return LaunchVolumesFromImageForTest(instanceID, availabilityZone, EC2Image{}, nil, mappings)
+}
+
+// LaunchVolumesFromImageForTest is [LaunchVolumesForTest] for a launch from img, whose mapping's
+// snapshots resolve from snapshots. The mappings are completed from img's devices first, as
+// RunInstances completes them, and the root device the instance records is returned beside the
+// volumes.
+func LaunchVolumesFromImageForTest(
+	instanceID, availabilityZone string,
+	img EC2Image,
+	snapshots []EC2Snapshot,
+	mappings []EC2BlockDeviceMapping,
+) []EC2Volume {
+	vols, _ := LaunchVolumesAndRootForTest(instanceID, availabilityZone, img, snapshots, mappings)
+	return vols
+}
+
+// LaunchVolumesAndRootForTest is [LaunchVolumesFromImageForTest], returning the root device name
+// the launched instance records too.
+func LaunchVolumesAndRootForTest(
+	instanceID, availabilityZone string,
+	img EC2Image,
+	snapshots []EC2Snapshot,
+	mappings []EC2BlockDeviceMapping,
+) ([]EC2Volume, string) {
 	inst := &EC2Instance{
 		InstanceID:       instanceID,
 		AvailabilityZone: availabilityZone,
 		AccountID:        "123456789012",
 		Region:           "us-east-1",
 	}
-	return ec2LaunchVolumesFor(NewIDMint("launch-volumes-for-test"), inst, mappings, nil, "2026-01-01T00:00:00Z")
+	resolve := func(id string) (EC2Snapshot, bool) {
+		for _, snap := range snapshots {
+			if snap.SnapshotID == id {
+				return snap, true
+			}
+		}
+		return EC2Snapshot{}, false
+	}
+	image := ec2ImageDevicesFor(img, resolve)
+	mappings = ec2InheritImageDevices(mappings, image)
+	return ec2LaunchVolumesFor(NewIDMint("launch-volumes-for-test"), inst, mappings, image, nil, "2026-01-01T00:00:00Z"),
+		image.rootFor(mappings)
 }
 
 // RequestTagKeysForTest wraps requestTagKeys for external tests.

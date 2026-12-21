@@ -1690,7 +1690,7 @@ func TestEC2_PublicIP(t *testing.T) {
 		XMLName   xml.Name `xml:"RunInstancesResponse"`
 		Instances []struct {
 			InstanceID   string `xml:"instanceId"`
-			PublicIPAddr string `xml:"publicIpAddress"`
+			PublicIPAddr string `xml:"ipAddress"`
 			PublicDNS    string `xml:"dnsName"`
 			PrivateDNS   string `xml:"privateDnsName"`
 		} `xml:"instancesSet>item"`
@@ -1730,7 +1730,7 @@ func TestEC2_PublicIP(t *testing.T) {
 		XMLName      xml.Name `xml:"DescribeInstancesResponse"`
 		Reservations []struct {
 			Instances []struct {
-				PublicIPAddr string `xml:"publicIpAddress"`
+				PublicIPAddr string `xml:"ipAddress"`
 				PublicDNS    string `xml:"dnsName"`
 				PrivateDNS   string `xml:"privateDnsName"`
 			} `xml:"instancesSet>item"`
@@ -1815,7 +1815,7 @@ func TestEC2_NoPublicIP_NonDefaultSubnet(t *testing.T) {
 	var runResult struct {
 		XMLName   xml.Name `xml:"RunInstancesResponse"`
 		Instances []struct {
-			PublicIPAddr string `xml:"publicIpAddress"`
+			PublicIPAddr string `xml:"ipAddress"`
 			PrivateDNS   string `xml:"privateDnsName"`
 		} `xml:"instancesSet>item"`
 	}
@@ -2083,7 +2083,7 @@ func TestEC2_ElasticIP_AssociateDisassociate(t *testing.T) {
 	var instResult struct {
 		Reservations []struct {
 			Instances []struct {
-				PublicIP string `xml:"publicIpAddress"`
+				PublicIP string `xml:"ipAddress"`
 			} `xml:"instancesSet>item"`
 		} `xml:"reservationSet>item"`
 	}

@@ -56,9 +56,9 @@ type bundledImage struct {
 	// /dev/sda1 or /dev/xvda" and publishes no per-AMI table, so the assignment here is
 	// substrate's reading of each publisher's convention: Amazon Linux uses /dev/xvda,
 	// Windows Server and Canonical's Ubuntu images use /dev/sda1. Both spellings are
-	// AWS's own (see ec2_block_devices.go's constants) and a launch naming either still
-	// configures the root volume, so a caller that branches on this member gets a real
-	// answer while a caller that ignores it is unaffected.
+	// AWS's own (see ec2_block_devices.go's constants). A launch's root volume sits at this
+	// device, and a mapping configures that root only when it names this device; a mapping
+	// at the other spelling adds a data volume (#1786).
 	RootDeviceName string
 
 	// OwnerAlias is the AWS-maintained owner alias the image is published under.

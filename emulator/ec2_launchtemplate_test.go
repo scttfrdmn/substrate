@@ -74,7 +74,7 @@ type launchedInstance struct {
 	KeyName         string `xml:"keyName"`
 	SubnetID        string `xml:"subnetId"`
 	VpcID           string `xml:"vpcId"`
-	PublicIPAddress string `xml:"publicIpAddress"`
+	PublicIPAddress string `xml:"ipAddress"`
 	Groups          []struct {
 		GroupID   string `xml:"groupId"`
 		GroupName string `xml:"groupName"`
@@ -397,7 +397,7 @@ func TestEC2_LaunchTemplate_AssociatePublicIPAddress(t *testing.T) {
 			id := runInstance(t, ts, map[string]string{"LaunchTemplate.LaunchTemplateId": ltID})
 			got := describeInstance(t, ts, id)
 			if hasPublicIP := got.PublicIPAddress != ""; hasPublicIP != tt.wantPublicIP {
-				t.Errorf("publicIpAddress = %q, want present = %v (%s)",
+				t.Errorf("ipAddress = %q, want present = %v (%s)",
 					got.PublicIPAddress, tt.wantPublicIP, tt.wantPublicWhy)
 			}
 		})
@@ -425,7 +425,7 @@ func TestEC2_LaunchTemplate_NoNetworkInterface(t *testing.T) {
 	// A default subnet assigns a public IP, which is what distinguishes this
 	// fall-through from the non-default subnets the tests above use.
 	if got.PublicIPAddress == "" {
-		t.Error("publicIpAddress is empty; the default subnet should assign one")
+		t.Error("ipAddress is empty; the default subnet should assign one")
 	}
 }
 
@@ -481,7 +481,7 @@ func TestEC2_LaunchTemplate_MergesWithRequestParams(t *testing.T) {
 	// The subnet is non-default and does not map public IPs, so a public IP can
 	// only have come from the template's preference.
 	if got.PublicIPAddress == "" {
-		t.Error("publicIpAddress is empty; want one from the template's preference")
+		t.Error("ipAddress is empty; want one from the template's preference")
 	}
 }
 
@@ -638,7 +638,7 @@ func TestEC2_LaunchTemplate_NetworkingPrecedenceWithRequestImageID(t *testing.T)
 	// The request named no public-IP preference, so the template's still applies —
 	// on a non-default subnet, which would otherwise assign none.
 	if got.PublicIPAddress == "" {
-		t.Error("publicIpAddress is empty; the template's preference should still fill the gap")
+		t.Error("ipAddress is empty; the template's preference should still fill the gap")
 	}
 }
 
@@ -667,7 +667,7 @@ func TestEC2_LaunchTemplate_RequestFalseBeatsTemplateTrue(t *testing.T) {
 	}))
 
 	if got.PublicIPAddress != "" {
-		t.Errorf("publicIpAddress = %q, want none: the request explicitly asked for false",
+		t.Errorf("ipAddress = %q, want none: the request explicitly asked for false",
 			got.PublicIPAddress)
 	}
 }

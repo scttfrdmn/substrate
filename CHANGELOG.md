@@ -17,11 +17,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - EC2: NAT gateways and interface endpoints hold requester-managed network interfaces, which `DescribeNetworkInterfaces` reports and detach, delete and modify refuse (#1739).
+- EC2: an instance's public IPv4 address renders as `ipAddress`, which SDKs read as `PublicIpAddress`, and the `ip-address` filter selects on it (#1776).
+- EC2: instances report `rootDeviceName` and `rootDeviceType`; the root volume sits at the AMI's root device, and a launch creates the AMI's own EBS devices (#1786).
 
 ### Compatibility
 
 - EC2: a route naming a `pcx-` connection that does not exist is `InvalidVpcPeeringConnectionID.NotFound`, and a route to one reports `blackhole` until the connection is `active`; a pending peering request from another account holds the accepter's VPC against `DeleteVpc` (#1719).
 - EC2: count a NAT gateway's requester-managed interface wherever a test counts `DescribeNetworkInterfaces` results, and re-record an event log holding a `CreateNatGateway`, whose answer now names `networkInterfaceId` (#1739).
+- EC2: a launch from a bundled Amazon Linux or ECS AMI puts its root volume at `/dev/xvda`, not `/dev/sda1`; a mapping at `/dev/sda1` on such an AMI adds a data volume, so name the AMI's `rootDeviceName` (`DescribeImages`) to configure the root (#1786).
+- EC2: a launch from a registered AMI whose mapping names devices besides its root creates a volume for each, so expect more volumes per instance; send `NoDevice` for a device to leave it out (#1786).
+- EC2: an AMI device whose mapping states no `DeleteOnTermination` is deleted at `TerminateInstances`; register it with `DeleteOnTermination=false` to keep it (#1786).
+- EC2: a launch from an AMI whose device snapshot was deleted or is not `completed` is refused with `InvalidSnapshot.NotFound` or `IncorrectState`; replace the device with `NoDevice` or a snapshot of its own (#1786).
 
 ## [v0.136.0] - 2026-12-20
 

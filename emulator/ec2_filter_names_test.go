@@ -175,9 +175,8 @@ func TestEC2_FilterNames_InertMeansEveryResource(t *testing.T) {
 	ts := newEC2TestServer(t)
 	want := ec2TagTestInstance(t, ts)
 
-	// architecture was in this list until #1525 made it evaluated; tenancy, also unmodeled,
-	// takes its place.
-	for _, filter := range []string{"platform", "tenancy", "root-device-type"} {
+	// Three names DescribeInstances publishes over members substrate does not model.
+	for _, filter := range []string{"platform", "tenancy", "hypervisor"} {
 		t.Run(filter, func(t *testing.T) {
 			resp := ec2Request(t, ts, map[string]string{
 				"Action":           "DescribeInstances",

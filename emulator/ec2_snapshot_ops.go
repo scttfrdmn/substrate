@@ -124,7 +124,8 @@ type ec2SnapshotInfoItem struct {
 // InvalidInstanceID.NotFound rather than an empty snapshotSet — an empty set is what an
 // instance with no volumes gets, and the two must not be confused.
 //
-// ExcludeBootVolume drops the volume attached at a root device name (see [ec2IsRootDevice]).
+// ExcludeBootVolume drops the volume attached at the instance's root device (see
+// [ec2InstanceIsRootDevice]).
 // ExcludeDataVolumeId.N — singular member, indexed, not a plural — drops named volumes, up
 // to [ec2MaxExcludedDataVolumes] of them. Naming the root volume there is refused, because
 // AWS refuses it: "If you specify the ID of the root volume, the request fails. To exclude
@@ -192,7 +193,7 @@ func (p *EC2Plugin) createSnapshots(reqCtx *RequestContext, req *AWSRequest) (*A
 	// applies to every tag-on-create path: a refused request must leave no snapshot behind.
 	rootVolumeID := ""
 	for _, av := range attached {
-		if ec2IsRootDevice(av.device) {
+		if ec2InstanceIsRootDevice(*inst, av.device) {
 			rootVolumeID = av.volume.VolumeID
 			break
 		}
@@ -215,7 +216,7 @@ func (p *EC2Plugin) createSnapshots(reqCtx *RequestContext, req *AWSRequest) (*A
 		if _, skip := excludedIDs[av.volume.VolumeID]; skip {
 			continue
 		}
-		if excludeBoot && ec2IsRootDevice(av.device) {
+		if excludeBoot && ec2InstanceIsRootDevice(*inst, av.device) {
 			continue
 		}
 		tags := requestTags
