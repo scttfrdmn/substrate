@@ -636,7 +636,7 @@ func TestIAMPlugin_DeletePolicy(t *testing.T) {
 	srv := newIAMTestServer(t)
 	iamRequest(t, srv, "CreatePolicy", map[string]any{"PolicyName": "tmp-policy"})
 
-	// Get ARN from list. Scope=Local, because since #497 the listing also carries the 55
+	// Get ARN from list. Scope=Local, because the listing also carries the 55 (#497)
 	// bundled AWS managed policies — this test wants the one policy it created.
 	listResp := iamRequest(t, srv, "ListPolicies", map[string]any{"Scope": "Local"})
 	var listResult map[string]any
