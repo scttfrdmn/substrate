@@ -293,6 +293,7 @@ var pluginRouting = map[string]PluginRouting{
 	"eks": {
 		Display:      "EKS",
 		Protocol:     "REST/JSON",
+		REST:         true,
 		Hosts:        []string{"eks.us-east-1.amazonaws.com"},
 		SigningNames: []string{"eks"},
 		Source:       "botocore eks service-2.json",
