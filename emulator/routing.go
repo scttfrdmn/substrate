@@ -24,6 +24,11 @@ type PluginRouting struct {
 	// Protocol is the wire protocol the substrate plugin speaks, which is not always
 	// the protocol the service model declares; where they differ, Why says so.
 	Protocol string
+	// REST is set when the plugin speaks REST-JSON or REST-XML. A request to it is named by
+	// its method and path alone, and an X-Amz-Target or Action it carries is ignored, so a
+	// decoy cannot choose the action IAM authorizes (#1787). It is the classification
+	// substrate acts on; Protocol is its description for the docs.
+	REST bool
 	// TargetPrefix is the X-Amz-Target namespace a client sends, empty for a service
 	// whose protocol carries no target (Query, EC2, REST/JSON, REST/XML).
 	TargetPrefix string
@@ -59,6 +64,7 @@ var pluginRouting = map[string]PluginRouting{
 	"account": {
 		Display:      "Account Management",
 		Protocol:     "REST/JSON",
+		REST:         true,
 		Hosts:        []string{"account.us-east-1.amazonaws.com"},
 		SigningNames: []string{"account"},
 		Source:       "botocore account service-2.json",
@@ -74,6 +80,7 @@ var pluginRouting = map[string]PluginRouting{
 	"apigateway": {
 		Display:      "API Gateway (REST)",
 		Protocol:     "REST/JSON",
+		REST:         true,
 		Hosts:        []string{"apigateway.us-east-1.amazonaws.com"},
 		SigningNames: []string{"apigateway"},
 		Source:       "botocore apigateway service-2.json",
@@ -81,6 +88,7 @@ var pluginRouting = map[string]PluginRouting{
 	"apigatewayv2": {
 		Display:      "API Gateway (HTTP)",
 		Protocol:     "REST/JSON",
+		REST:         true,
 		Hosts:        []string{"apigateway.us-east-1.amazonaws.com"},
 		SigningNames: []string{"apigateway"},
 		RoutesTo:     "apigateway",
@@ -101,6 +109,7 @@ var pluginRouting = map[string]PluginRouting{
 	"appsync": {
 		Display:      "AppSync",
 		Protocol:     "REST/JSON",
+		REST:         true,
 		Hosts:        []string{"appsync.us-east-1.amazonaws.com", "myapi.appsync-api.us-east-1.amazonaws.com"},
 		SigningNames: []string{"appsync"},
 		Source:       "botocore appsync service-2.json; AppSync developer guide for the execution host",
@@ -123,6 +132,7 @@ var pluginRouting = map[string]PluginRouting{
 	"backup": {
 		Display:      "Backup",
 		Protocol:     "REST/JSON",
+		REST:         true,
 		Hosts:        []string{"backup.us-east-1.amazonaws.com"},
 		SigningNames: []string{"backup"},
 		Source:       "botocore backup service-2.json",
@@ -130,6 +140,7 @@ var pluginRouting = map[string]PluginRouting{
 	"batch": {
 		Display:      "Batch",
 		Protocol:     "REST/JSON",
+		REST:         true,
 		Hosts:        []string{"batch.us-east-1.amazonaws.com"},
 		SigningNames: []string{"batch"},
 		Source:       "botocore batch service-2.json",
@@ -137,6 +148,7 @@ var pluginRouting = map[string]PluginRouting{
 	"bedrock-runtime": {
 		Display:      "Bedrock Runtime",
 		Protocol:     "REST/JSON",
+		REST:         true,
 		Hosts:        []string{"bedrock-runtime.us-east-1.amazonaws.com"},
 		SigningNames: []string{"bedrock"},
 		Why:          "The runtime's signing name is the control plane's, so boto3 signs with bedrock.",
@@ -169,6 +181,7 @@ var pluginRouting = map[string]PluginRouting{
 	"cloudfront": {
 		Display:      "CloudFront",
 		Protocol:     "REST/XML",
+		REST:         true,
 		Hosts:        []string{"cloudfront.amazonaws.com"},
 		SigningNames: []string{"cloudfront"},
 		Why:          "Not regionalized: the partition endpoint carries no region label.",
@@ -270,6 +283,7 @@ var pluginRouting = map[string]PluginRouting{
 	"efs": {
 		Display:      "EFS",
 		Protocol:     "REST/JSON",
+		REST:         true,
 		Hosts:        []string{"elasticfilesystem.us-east-1.amazonaws.com"},
 		SigningNames: []string{"elasticfilesystem"},
 		Source:       "botocore efs service-2.json",
@@ -291,6 +305,7 @@ var pluginRouting = map[string]PluginRouting{
 	"emrserverless": {
 		Display:      "EMR Serverless",
 		Protocol:     "REST/JSON",
+		REST:         true,
 		Hosts:        []string{"emr-serverless.us-east-1.amazonaws.com"},
 		SigningNames: []string{"emr-serverless"},
 		Source:       "botocore emr-serverless service-2.json",
@@ -307,6 +322,7 @@ var pluginRouting = map[string]PluginRouting{
 	"execute-api": {
 		Display:      "API Gateway (execute-api)",
 		Protocol:     "REST/JSON",
+		REST:         true,
 		Hosts:        []string{"abc123def4.execute-api.us-east-1.amazonaws.com"},
 		SigningNames: []string{"execute-api"},
 		Why: "The first host label is the API's ID — data, not a service name — so the " +
@@ -325,6 +341,7 @@ var pluginRouting = map[string]PluginRouting{
 	"fis": {
 		Display:      "FIS",
 		Protocol:     "REST/JSON",
+		REST:         true,
 		Hosts:        []string{"fis.us-east-1.amazonaws.com"},
 		SigningNames: []string{"fis"},
 		Source:       "botocore fis service-2.json",
@@ -384,6 +401,7 @@ var pluginRouting = map[string]PluginRouting{
 	"lambda": {
 		Display:      "Lambda",
 		Protocol:     "REST/JSON",
+		REST:         true,
 		Hosts:        []string{"lambda.us-east-1.amazonaws.com"},
 		SigningNames: []string{"lambda"},
 		Source:       "botocore lambda service-2.json",
@@ -414,6 +432,7 @@ var pluginRouting = map[string]PluginRouting{
 	"msk": {
 		Display:      "MSK",
 		Protocol:     "REST/JSON",
+		REST:         true,
 		Hosts:        []string{"kafka.us-east-1.amazonaws.com"},
 		SigningNames: []string{"kafka"},
 		Source:       "botocore kafka service-2.json",
@@ -421,6 +440,7 @@ var pluginRouting = map[string]PluginRouting{
 	"omics": {
 		Display:      "HealthOmics",
 		Protocol:     "REST/JSON",
+		REST:         true,
 		Hosts:        []string{"omics.us-east-1.amazonaws.com"},
 		SigningNames: []string{"omics"},
 		Source:       "botocore omics service-2.json",
@@ -428,6 +448,7 @@ var pluginRouting = map[string]PluginRouting{
 	"opensearch": {
 		Display:  "OpenSearch",
 		Protocol: "REST/JSON",
+		REST:     true,
 		Hosts: []string{
 			"es.us-east-1.amazonaws.com",
 			"search-mydomain-abc123.us-east-1.es.amazonaws.com",
@@ -461,6 +482,7 @@ var pluginRouting = map[string]PluginRouting{
 	"quicksight": {
 		Display:      "QuickSight",
 		Protocol:     "REST/JSON",
+		REST:         true,
 		Hosts:        []string{"quicksight.us-east-1.amazonaws.com"},
 		SigningNames: []string{"quicksight"},
 		Source:       "botocore quicksight service-2.json",
@@ -468,6 +490,7 @@ var pluginRouting = map[string]PluginRouting{
 	"ram": {
 		Display:      "RAM",
 		Protocol:     "REST/JSON",
+		REST:         true,
 		Hosts:        []string{"ram.us-east-1.amazonaws.com"},
 		SigningNames: []string{"ram"},
 		Source:       "botocore ram service-2.json",
@@ -497,6 +520,7 @@ var pluginRouting = map[string]PluginRouting{
 	"route53": {
 		Display:      "Route 53",
 		Protocol:     "REST/XML",
+		REST:         true,
 		Hosts:        []string{"route53.amazonaws.com"},
 		SigningNames: []string{"route53"},
 		Source:       "botocore route53 service-2.json",
@@ -504,6 +528,7 @@ var pluginRouting = map[string]PluginRouting{
 	"s3": {
 		Display:      "S3",
 		Protocol:     "REST/XML",
+		REST:         true,
 		Hosts:        []string{"s3.us-east-1.amazonaws.com"},
 		SigningNames: []string{"s3"},
 		Source:       "botocore s3 service-2.json",
@@ -519,6 +544,7 @@ var pluginRouting = map[string]PluginRouting{
 	"scheduler": {
 		Display:      "EventBridge Scheduler",
 		Protocol:     "REST/JSON",
+		REST:         true,
 		Hosts:        []string{"scheduler.us-east-1.amazonaws.com"},
 		SigningNames: []string{"scheduler"},
 		Source:       "botocore scheduler service-2.json",
@@ -560,6 +586,7 @@ var pluginRouting = map[string]PluginRouting{
 	"sesv2": {
 		Display:      "SES v2",
 		Protocol:     "REST/JSON",
+		REST:         true,
 		Hosts:        []string{"email.us-east-1.amazonaws.com"},
 		SigningNames: []string{"ses"},
 		RoutesTo:     "ses",

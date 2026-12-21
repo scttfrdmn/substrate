@@ -638,10 +638,10 @@ func extractOperationFromPath(urlPath string) string {
 }
 
 // isRESTProtocolService reports whether service is a built-in plugin whose protocol is REST-JSON
-// or REST-XML ([PluginRouting.Protocol]), so that its operation is named by method and path and by
+// or REST-XML ([PluginRouting.REST]), so that its operation is named by method and path and by
 // nothing else (#1787).
 func isRESTProtocolService(service string) bool {
-	return strings.HasPrefix(pluginRouting[service].Protocol, "REST/")
+	return pluginRouting[service].REST
 }
 
 // extractOperation determines the API operation from available signals, in

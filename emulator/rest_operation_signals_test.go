@@ -131,15 +131,94 @@ var restSignalForms = []struct {
 	}},
 }
 
-// TestRESTOperation_TableCoversEveryResolver keeps restSignalPlugins complete: a REST plugin added
-// to operationResolvers without a row here would ship without the decoy tests below.
-func TestRESTOperation_TableCoversEveryResolver(t *testing.T) {
-	got := make([]string, 0, len(restSignalPlugins))
-	for _, p := range restSignalPlugins {
-		got = append(got, p.service)
+// restSignalNoResolver is one request per REST plugin with no operationResolvers row, each
+// carrying a decoy Action. Such a plugin is named by its HTTP verb, which is also what it authorizes.
+var restSignalNoResolver = []struct {
+	service string
+	req     restSignalReq
+}{
+	{"execute-api", restSignalReq{method: http.MethodGet,
+		url: "https://abc123.execute-api.us-east-1.amazonaws.com/prod/q", signing: "execute-api"}},
+	{"opensearch", restSignalReq{method: http.MethodDelete,
+		url: "https://search-d.us-east-1.es.amazonaws.com/idx", signing: "es"}},
+}
+
+// restSignalUnvendored names the REST routing rows with no vendored wire model, so that
+// TestRESTOperation_RoutingAgreesWithWireModel has nothing to compare them with, and says why.
+var restSignalUnvendored = map[string]string{
+	"execute-api": "the invoke endpoint of a caller's own API, which no botocore model describes",
+	"opensearch":  "botocore's opensearch model, rest-json, is not vendored",
+}
+
+// TestRESTOperation_TablesCoverEveryRESTRow keeps the decoy tables complete: every routing row
+// classified REST is either a resolver-backed plugin in restSignalPlugins or a listed plugin with
+// no resolver in restSignalNoResolver, so a REST plugin cannot be added without a decoy test.
+func TestRESTOperation_TablesCoverEveryRESTRow(t *testing.T) {
+	var rest []string
+	routing := emulator.PluginRoutingCatalog()
+	for name, route := range routing {
+		if route.REST {
+			rest = append(rest, name)
+		}
 	}
-	sort.Strings(got)
-	assert.Equal(t, emulator.OperationResolverServicesForTest(), got)
+	sort.Strings(rest)
+
+	resolvers := emulator.OperationResolverServicesForTest()
+	for _, svc := range resolvers {
+		assert.True(t, routing[svc].REST, "%s has an operation resolver, so its routing row must be REST", svc)
+	}
+	withResolver := make([]string, 0, len(restSignalPlugins))
+	covered := make([]string, 0, len(restSignalPlugins)+len(restSignalNoResolver))
+	for _, p := range restSignalPlugins {
+		withResolver = append(withResolver, p.service)
+		covered = append(covered, p.service)
+	}
+	for _, p := range restSignalNoResolver {
+		assert.NotContains(t, resolvers, p.service, "%s has a resolver; move it to restSignalPlugins", p.service)
+		covered = append(covered, p.service)
+	}
+	sort.Strings(withResolver)
+	sort.Strings(covered)
+	assert.Equal(t, resolvers, withResolver, "restSignalPlugins holds one row per operation resolver")
+	assert.Equal(t, rest, covered, "every REST routing row has a decoy test")
+}
+
+// TestRESTOperation_RoutingAgreesWithWireModel asserts the REST classification ParseAWSRequest acts
+// on matches the vendored botocore model of every service that has one, and the Protocol the docs
+// print, so neither a missing REST field nor a reworded Protocol can disagree with the model.
+func TestRESTOperation_RoutingAgreesWithWireModel(t *testing.T) {
+	for name, route := range emulator.PluginRoutingCatalog() {
+		t.Run(name, func(t *testing.T) {
+			assert.Equal(t, strings.HasPrefix(route.Protocol, "REST/"), route.REST,
+				"Protocol %q and REST disagree", route.Protocol)
+			protocols := emulator.WireModelProtocolsForTest(name)
+			if len(protocols) == 0 {
+				if route.REST {
+					assert.Contains(t, restSignalUnvendored, name,
+						"a REST row with no vendored model must say why in restSignalUnvendored")
+				}
+				return
+			}
+			assert.NotContains(t, restSignalUnvendored, name, "%s has a vendored model", name)
+			require.Len(t, protocols, 1, "one model per service")
+			modelREST := protocols[0] == "rest-json" || protocols[0] == "rest-xml"
+			assert.Equal(t, modelREST, route.REST, "the model's protocol is %s", protocols[0])
+		})
+	}
+}
+
+// TestRESTOperation_NoResolverPluginsIgnoreDecoys asserts a REST plugin with no resolver is named
+// by its verb, in both signal forms.
+func TestRESTOperation_NoResolverPluginsIgnoreDecoys(t *testing.T) {
+	for _, p := range restSignalNoResolver {
+		for _, form := range restSignalForms {
+			t.Run(p.service+"/"+form.name, func(t *testing.T) {
+				req := form.apply(p.service, p.req).parse(t)
+				assert.Equal(t, p.service, req.Service)
+				assert.Equal(t, p.req.method, req.Operation)
+			})
+		}
+	}
 }
 
 // TestRESTOperation_DecoySignalsDoNotNameTheOperation asserts a REST request is named by its method
@@ -187,10 +266,9 @@ func TestRESTOperation_DecoySignalsDoNotChangeTheAction(t *testing.T) {
 	}
 }
 
-// TestRESTOperation_OtherRPCSignals covers the signals and services the per-plugin table does not:
-// an Action in a form body, a Smithy RPC v2 "/operation/" path segment, the two REST plugins with
-// no resolver (named by their verb), an unroutable path (never named by the decoy), and a Query
-// service, which still names its operation by Action.
+// TestRESTOperation_OtherRPCSignals covers the signals and services the per-plugin tables do not:
+// an Action in a form body, a Smithy RPC v2 "/operation/" path segment, an unroutable path (never
+// named by the decoy), and a Query service, which still names its operation by Action.
 func TestRESTOperation_OtherRPCSignals(t *testing.T) {
 	const form = "application/x-www-form-urlencoded"
 	cases := []struct {
@@ -203,11 +281,6 @@ func TestRESTOperation_OtherRPCSignals(t *testing.T) {
 			headers: map[string]string{"Content-Type": form}, body: "Action=GetFunction"}, "lambda", "Invoke"},
 		{"an operation path segment in an S3 key", restSignalReq{method: http.MethodDelete,
 			url: "https://s3.us-east-1.amazonaws.com/bucket/dir/operation/GetObject", signing: "s3"}, "s3", "DeleteObject"},
-		{"OpenSearch has no resolver", restSignalReq{method: http.MethodDelete,
-			url: "https://search-d.us-east-1.es.amazonaws.com/idx?Action=ESHttpGet", signing: "es"}, "opensearch", http.MethodDelete},
-		{"execute-api has no resolver", restSignalReq{method: http.MethodGet,
-			url: "https://abc123.execute-api.us-east-1.amazonaws.com/prod/q?Action=SendMessage", signing: "execute-api"},
-			"execute-api", http.MethodGet},
 		// Lambda's resolver names a path it does not route Unknown; what matters is that the decoy
 		// does not name it.
 		{"an unroutable Lambda path is not the decoy", restSignalReq{method: http.MethodPost,

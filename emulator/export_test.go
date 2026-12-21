@@ -110,6 +110,21 @@ func OperationResolverServicesForTest() []string {
 	return out
 }
 
+// WireModelProtocolsForTest returns, sorted, the metadata.protocol of every vendored model that
+// holds one of service's operations; it is empty for a service with none vendored.
+func WireModelProtocolsForTest(service string) []string {
+	seen := map[string]bool{}
+	for _, op := range wireOperations[service] {
+		seen[wireModels[op.Model].Protocol] = true
+	}
+	out := make([]string, 0, len(seen))
+	for p := range seen {
+		out = append(out, p)
+	}
+	sort.Strings(out)
+	return out
+}
+
 // ServiceToActionForTest returns the IAM action req authorizes as, by serviceToAction.
 func ServiceToActionForTest(req *AWSRequest) string {
 	return serviceToAction(req, req.Service, req.Operation)
