@@ -173,6 +173,20 @@ A policy can condition on `aws:ResourceTag/{key}` (the access point's or bucket'
 `aws:RequestTag/{key}` and `aws:TagKeys` (TagResource's and CreateAccessPoint's `Tags`, and
 UntagResource's `tagKeys`), and `aws:ResourceAccount` and `s3:ResourceAccount`.
 
+Six access point operations also report the access point condition keys: CreateAccessPoint,
+GetAccessPoint, DeleteAccessPoint, GetAccessPointPolicy, GetAccessPointPolicyStatus and
+DeleteAccessPointPolicy. These are the operations the Service Authorization Reference lists the
+keys on.
+
+- `s3:DataAccessPointArn` is the access point's ARN.
+- `s3:DataAccessPointAccount` is the account that owns the access point.
+- `s3:AccessPointNetworkOrigin` is `VPC` or `Internet`. CreateAccessPoint reads it from the
+  request's `VpcConfiguration`; the other operations read it from the stored access point.
+
+An SCP that denies CreateAccessPoint unless the origin is `VPC` therefore holds, as in the
+S3 User Guide's access point policy examples. If the stored access point cannot be read, the
+request fails with that state error rather than being evaluated without the keys.
+
 ## Errors
 
 S3 Control answers a refusal with an `<ErrorResponse>` document (`<Error><Code>`, `<Message>`), the

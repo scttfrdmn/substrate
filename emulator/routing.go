@@ -538,6 +538,7 @@ var pluginRouting = map[string]PluginRouting{
 	"s3control": {
 		Display:  "S3 Control",
 		Protocol: "REST/XML",
+		REST:     true,
 		Hosts: []string{
 			"123456789012.s3-control.us-east-1.amazonaws.com",
 			"s3-control.us-east-1.amazonaws.com",
