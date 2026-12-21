@@ -1071,8 +1071,11 @@ var cfnDeleteAbsentCodes = map[string]bool{
 	"FileSystemNotFound":         true,
 	// A VPCGatewayAttachment's detach when the gateway is attached to that VPC no longer: the
 	// attachment is what is gone (#1492).
-	"Gateway.NotAttached":               true,
-	"InvalidAllocationID.NotFound":      true,
+	"Gateway.NotAttached":          true,
+	"InvalidAllocationID.NotFound": true,
+	// A SubnetRouteTableAssociation's disassociate when the association is already gone — its
+	// subnet deleted, or the association removed or replaced out of band (#1736).
+	"InvalidAssociationID.NotFound":     true,
 	"InvalidGroup.NotFound":             true,
 	"InvalidInstanceID.NotFound":        true,
 	"InvalidInternetGatewayID.NotFound": true,

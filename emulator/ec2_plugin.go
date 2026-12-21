@@ -53,12 +53,15 @@ type EC2Plugin struct {
 	// concurrent creates cannot both pass the per-VPC name check and two concurrent authorizes
 	// cannot both pass the duplicate-rule check (#1491). It also serializes an instance launch,
 	// from its subnet and group checks through its writes, with DeleteSubnet's and
-	// DeleteSecurityGroup's dependency checks and deletes (#1551).
+	// DeleteSecurityGroup's dependency checks and deletes (#1551), and every read-check-write of a
+	// route table — its routes, associations, creation in a VPC and delete (#1736).
 	sgMu sync.Mutex
 
 	// igwMu serializes every read-check-write of an internet gateway's attachments (#1554):
-	// AttachInternetGateway, DetachInternetGateway, DeleteInternetGateway, and DeleteVpc's
-	// dependency check. Where both locks are held, igwMu is taken first.
+	// AttachInternetGateway, DetachInternetGateway, DeleteInternetGateway, DeleteVpc's
+	// dependency check, and AssociateRouteTable's and ReplaceRouteTableAssociation's check that
+	// an edge association's gateway is attached (#1736). A tag write naming a gateway takes it too ([EC2Plugin.lockTagWrite]).
+	// Where both locks are held, igwMu is taken first.
 	igwMu sync.Mutex
 
 	// tagMu serializes tag writes with each other: CreateTags, DeleteTags, the tagging API's writes
@@ -291,6 +294,8 @@ func (p *EC2Plugin) HandleRequest(ctx *RequestContext, req *AWSRequest) (resp *A
 		return p.releaseAddress(ctx, req)
 	case "DescribeAddresses":
 		return p.describeAddresses(ctx, req)
+	case "DescribeAddressesAttribute":
+		return p.describeAddressesAttribute(ctx, req)
 	// NAT Gateway operations
 	case "CreateNatGateway":
 		return p.createNatGateway(ctx, req)
@@ -2029,7 +2034,7 @@ func (p *EC2Plugin) createVPC(reqCtx *RequestContext, req *AWSRequest) (*AWSResp
 		return nil, err
 	}
 	// Create default route table for VPC.
-	if _, err := p.createRouteTableForVPC(reqCtx, vpcID, cidr, true, ""); err != nil {
+	if _, err := p.createRouteTableForVPC(reqCtx, vpcID, cidr, true, "", nil); err != nil {
 		p.logger.Warn("ec2: failed to create default route table", "err", err)
 	}
 	// "Your default VPCs and any VPCs that you create come with a default security group" (VPC User
@@ -2413,6 +2418,9 @@ func (p *EC2Plugin) deleteSubnet(reqCtx *RequestContext, req *AWSRequest) (*AWSR
 	if err := p.deleteSubnetNetworkACLAssociation(context.Background(), reqCtx, subnetID); err != nil {
 		return nil, err
 	}
+	if err := p.deleteSubnetRouteTableAssociations(context.Background(), reqCtx, subnetID); err != nil {
+		return nil, err
+	}
 	if err := p.deleteAddressBook(reqCtx, subnetID); err != nil {
 		return nil, err
 	}
@@ -2763,10 +2771,21 @@ func (p *EC2Plugin) ec2VPCIsDefault(reqCtx *RequestContext, vpcID string) (bool,
 	return vpc.IsDefault, nil
 }
 
-func (p *EC2Plugin) createInternetGateway(reqCtx *RequestContext, _ *AWSRequest) (*AWSResponse, error) {
+// createInternetGateway creates an unattached internet gateway carrying the TagSpecification.N
+// tags scoped to internet-gateway, the TagSpecification API_CreateInternetGateway publishes
+// (#1736).
+func (p *EC2Plugin) createInternetGateway(reqCtx *RequestContext, req *AWSRequest) (*AWSResponse, error) {
+	tags := ec2TagSpecificationTags(req.Params, "", "internet-gateway")
+	if awsErr := ec2CheckTagRules(tags); awsErr != nil {
+		return nil, awsErr
+	}
+	if awsErr := ec2CheckTagLimit(nil, tags); awsErr != nil {
+		return nil, awsErr
+	}
 	igwID := generateIGWID(reqCtx.IDs)
 	igw := EC2InternetGateway{
 		InternetGatewayID: igwID,
+		Tags:              tags,
 		AccountID:         reqCtx.AccountID,
 		Region:            reqCtx.Region,
 	}
@@ -3030,6 +3049,12 @@ func ec2GatewayNotAttachedError() *AWSError {
 // that does not exist is also one the gateway is not attached to, and the client-error table
 // files the mismatched-VPC case under this code.
 //
+// A gateway a route table holds an edge association with is DependencyViolation (#1736): the
+// association names a gateway "attached to your VPC" (API_AssociateRouteTable), and detaching it
+// would leave the table associated with a gateway no VPC holds. No source publishes a code for
+// this, so it is the one the client-error table glosses "The specified object has dependent
+// resources", as for a delete; see [ec2DependencyViolationError].
+//
 // The page's precondition, "The VPC must not contain any running instances with Elastic IP
 // addresses or public IPv4 addresses", is **not enforced**. The page states it in prose with
 // no code (its Errors section is the Common Error Types boilerplate), so enforcing it would
@@ -3039,6 +3064,9 @@ func (p *EC2Plugin) detachInternetGateway(reqCtx *RequestContext, req *AWSReques
 	// attach's (#1554).
 	p.igwMu.Lock()
 	defer p.igwMu.Unlock()
+	// And sgMu, after it, for the edge-association check below (#1736).
+	p.sgMu.Lock()
+	defer p.sgMu.Unlock()
 	igwID := req.Params["InternetGatewayId"]
 	vpcID := req.Params["VpcId"]
 	key := "igw:" + reqCtx.AccountID + "/" + reqCtx.Region + "/" + igwID
@@ -3065,6 +3093,11 @@ func (p *EC2Plugin) detachInternetGateway(reqCtx *RequestContext, req *AWSReques
 	if len(newAttachments) == len(igw.Attachments) {
 		return nil, ec2GatewayNotAttachedError()
 	}
+	if associated, assocErr := p.gatewayHasRouteTableAssociation(context.Background(), reqCtx, igwID); assocErr != nil {
+		return nil, assocErr
+	} else if associated {
+		return nil, ec2DependencyViolationError()
+	}
 	igw.Attachments = newAttachments
 	newData, err := json.Marshal(igw)
 	if err != nil {
@@ -3085,12 +3118,17 @@ func (p *EC2Plugin) detachInternetGateway(reqCtx *RequestContext, req *AWSReques
 //
 // API_DeleteInternetGateway: "You must detach the internet gateway from the VPC before you can
 // delete it." A gateway still attached is refused with DependencyViolation (#1492); see
-// [ec2DependencyViolationError].
+// [ec2DependencyViolationError]. So is one a route table holds an edge association with (#1736),
+// which a gateway can carry only while it is attached; the check covers a record an older build
+// wrote.
 func (p *EC2Plugin) deleteInternetGateway(reqCtx *RequestContext, req *AWSRequest) (*AWSResponse, error) {
 	// Held across the attachment check and the delete, so a concurrent attach cannot attach the
 	// gateway after the check and leave a VPC attached to a gateway that no longer exists (#1554).
 	p.igwMu.Lock()
 	defer p.igwMu.Unlock()
+	// And sgMu, after it, for the edge-association check below (#1736).
+	p.sgMu.Lock()
+	defer p.sgMu.Unlock()
 	igwID := req.Params["InternetGatewayId"]
 	if igwID == "" {
 		return nil, ec2MissingParameter("InternetGatewayId")
@@ -3110,244 +3148,16 @@ func (p *EC2Plugin) deleteInternetGateway(reqCtx *RequestContext, req *AWSReques
 	if len(igw.Attachments) > 0 {
 		return nil, ec2DependencyViolationError()
 	}
+	if associated, assocErr := p.gatewayHasRouteTableAssociation(context.Background(), reqCtx, igwID); assocErr != nil {
+		return nil, assocErr
+	} else if associated {
+		return nil, ec2DependencyViolationError()
+	}
 	if err := p.state.Delete(context.Background(), ec2Namespace, key); err != nil {
 		return nil, fmt.Errorf("ec2 deleteInternetGateway: %w", err)
 	}
 	type response struct {
 		XMLName xml.Name `xml:"DeleteInternetGatewayResponse"`
-		XMLNS   string   `xml:"xmlns,attr"`
-		Return  bool     `xml:"return"`
-	}
-	return ec2XMLResponse(http.StatusOK, response{XMLNS: "http://ec2.amazonaws.com/doc/2016-11-15/", Return: true})
-}
-
-func (p *EC2Plugin) createRouteTable(reqCtx *RequestContext, req *AWSRequest) (*AWSResponse, error) {
-	vpcID := req.Params["VpcId"]
-	rtbID, err := p.createRouteTableForVPC(reqCtx, vpcID, "", false, "")
-	if err != nil {
-		return nil, err
-	}
-	type rtbItem struct {
-		RouteTableID string `xml:"routeTableId"`
-		VpcID        string `xml:"vpcId"`
-	}
-	type response struct {
-		XMLName    xml.Name `xml:"CreateRouteTableResponse"`
-		XMLNS      string   `xml:"xmlns,attr"`
-		RouteTable rtbItem  `xml:"routeTable"`
-	}
-	return ec2XMLResponse(http.StatusOK, response{XMLNS: "http://ec2.amazonaws.com/doc/2016-11-15/", RouteTable: rtbItem{rtbID, vpcID}})
-}
-
-func (p *EC2Plugin) createRouteTableForVPC(reqCtx *RequestContext, vpcID, localCIDR string, main bool, igwID string) (string, error) {
-	rtbID := generateRTBID(reqCtx.IDs)
-	rtb := EC2RouteTable{
-		RouteTableID: rtbID,
-		VPCID:        vpcID,
-		AccountID:    reqCtx.AccountID,
-		Region:       reqCtx.Region,
-	}
-	if localCIDR != "" {
-		rtb.Routes = []EC2Route{{DestinationCIDR: localCIDR, GatewayID: "local", State: "active"}}
-	}
-	// A default VPC's main route table carries a default route to its attached
-	// internet gateway, matching real AWS.
-	if igwID != "" {
-		rtb.Routes = append(rtb.Routes, EC2Route{DestinationCIDR: "0.0.0.0/0", GatewayID: igwID, State: "active"})
-	}
-	if main {
-		rtb.Associations = []EC2RTAssociation{{AssociationID: generateAssociationID(reqCtx.IDs), Main: true}}
-	}
-	data, err := json.Marshal(rtb)
-	if err != nil {
-		return "", fmt.Errorf("ec2 createRouteTableForVPC marshal: %w", err)
-	}
-	key := "rtb:" + reqCtx.AccountID + "/" + reqCtx.Region + "/" + rtbID
-	if err := p.state.Put(context.Background(), ec2Namespace, key, data); err != nil {
-		return "", fmt.Errorf("ec2 createRouteTable state.Put: %w", err)
-	}
-	if err := p.appendToList(reqCtx.AccountID+"/"+reqCtx.Region, "rtb_ids", rtbID); err != nil {
-		return "", err
-	}
-	return rtbID, nil
-}
-
-// routeTableHasSubnet reports whether the route table has an association with any of the
-// given subnet IDs, which are the values of DescribeRouteTables' association.subnet-id
-// filter.
-//
-// They are filter values rather than an identifier list, so they match through
-// [ec2FilterAccepts] and honor EC2's wildcards like every other filter value (#697). The
-// distinction is the one [containsStr] documents: an association.subnet-id of `subnet-*`
-// narrows the answer to the route tables that are associated with any subnet at all, where
-// the same string in `SubnetId.N` would be a malformed ID.
-func routeTableHasSubnet(rtb EC2RouteTable, subnetIDs []string) bool {
-	for _, a := range rtb.Associations {
-		if a.SubnetID != "" && ec2FilterAccepts(subnetIDs, a.SubnetID) {
-			return true
-		}
-	}
-	return false
-}
-
-// describeRouteTables reports the route tables the account holds in the region, narrowed by
-// RouteTableId.N and by the filters [ec2RouteTableFilterSpec] evaluates, one page at a time.
-//
-// It paginates (#1024): API_DescribeRouteTables publishes MaxResults and NextToken. Its published
-// range is "Minimum value of 5. Maximum value of 100." — a
-// **hundred**, not the thousand three sibling describes publish, so it takes
-// [ec2MaxPublishedMaxResults100]. Collapsing the two would be the borrowing #671 forbids, and it is
-// the reason MaxResults=1000 is refused here and accepted at DescribeNatGateways.
-func (p *EC2Plugin) describeRouteTables(reqCtx *RequestContext, req *AWSRequest) (*AWSResponse, error) {
-	rtbIDs := extractIndexedParams(req.Params, "RouteTableId")
-	if awsErr := ec2RefuseIDsWithMaxResults(req.Params, "RouteTableId", rtbIDs); awsErr != nil {
-		return nil, awsErr
-	}
-	maxResults, awsErr := ec2MaxResults(req.Params, ec2MinPublishedMaxResults, ec2MaxPublishedMaxResults100)
-	if awsErr != nil {
-		return nil, awsErr
-	}
-	offset, awsErr := ec2NextTokenOffset(req.Params)
-	if awsErr != nil {
-		return nil, awsErr
-	}
-	ids := newEC2IDFilter(rtbIDs, ec2RouteTableIDKind)
-	if err := ids.validate(); err != nil {
-		return nil, err
-	}
-	if err := ec2RouteTableFilterSpec().check(req.Params); err != nil {
-		return nil, err
-	}
-	filters := extractEC2Filters(req.Params)
-	allKeys, err := p.state.List(context.Background(), ec2Namespace, "rtb:"+reqCtx.AccountID+"/"+reqCtx.Region+"/")
-	if err != nil {
-		return nil, fmt.Errorf("ec2 describeRouteTables: %w", err)
-	}
-	type assocItem struct {
-		AssociationID string `xml:"routeTableAssociationId"`
-		SubnetID      string `xml:"subnetId,omitempty"`
-		Main          bool   `xml:"main"`
-	}
-	type rtbItem struct {
-		RouteTableID string         `xml:"routeTableId"`
-		VpcID        string         `xml:"vpcId"`
-		Routes       []ec2RouteItem `xml:"routeSet>item"`
-		Associations []assocItem    `xml:"associationSet>item"`
-	}
-	type response struct {
-		XMLName     xml.Name  `xml:"DescribeRouteTablesResponse"`
-		XMLNS       string    `xml:"xmlns,attr"`
-		RouteTables []rtbItem `xml:"routeTableSet>item"`
-		NextToken   string    `xml:"nextToken,omitempty"`
-	}
-	resp := response{XMLNS: "http://ec2.amazonaws.com/doc/2016-11-15/"}
-	for _, k := range allKeys {
-		data, getErr := p.state.Get(context.Background(), ec2Namespace, k)
-		if getErr != nil || data == nil {
-			continue
-		}
-		var rtb EC2RouteTable
-		if json.Unmarshal(data, &rtb) != nil {
-			continue
-		}
-		if !ids.match(rtb.RouteTableID) {
-			continue
-		}
-		if vals, ok := filters["vpc-id"]; ok && !ec2FilterAccepts(vals, rtb.VPCID) {
-			continue
-		}
-		if vals, ok := filters["association.route-table-id"]; ok && !ec2FilterAccepts(vals, rtb.RouteTableID) {
-			continue
-		}
-		if vals, ok := filters["association.subnet-id"]; ok && !routeTableHasSubnet(rtb, vals) {
-			continue
-		}
-		item := rtbItem{RouteTableID: rtb.RouteTableID, VpcID: rtb.VPCID}
-		for _, r := range rtb.Routes {
-			item.Routes = append(item.Routes, ec2RouteXML(r, rtb.AccountID))
-		}
-		for _, a := range rtb.Associations {
-			item.Associations = append(item.Associations, assocItem{AssociationID: a.AssociationID, SubnetID: a.SubnetID, Main: a.Main}) //nolint:staticcheck // XML tags differ from JSON tags.
-		}
-		resp.RouteTables = append(resp.RouteTables, item)
-	}
-	if err := ids.unresolved(); err != nil {
-		return nil, err
-	}
-	resp.RouteTables, resp.NextToken = ec2Page(resp.RouteTables, offset, maxResults)
-	return ec2XMLResponse(http.StatusOK, resp)
-}
-
-func (p *EC2Plugin) associateRouteTable(reqCtx *RequestContext, req *AWSRequest) (*AWSResponse, error) {
-	rtbID := req.Params["RouteTableId"]
-	subnetID := req.Params["SubnetId"]
-	key := "rtb:" + reqCtx.AccountID + "/" + reqCtx.Region + "/" + rtbID
-	data, err := p.state.Get(context.Background(), ec2Namespace, key)
-	if err != nil {
-		return nil, fmt.Errorf("ec2 associateRouteTable get: %w", err)
-	}
-	if reqErr := ec2RequireNamedResource(ec2RouteTableIDKind, "RouteTableId", rtbID, data != nil); reqErr != nil {
-		return nil, reqErr
-	}
-	var rtb EC2RouteTable
-	if unmarshalErr := json.Unmarshal(data, &rtb); unmarshalErr != nil {
-		return nil, fmt.Errorf("ec2 associateRouteTable unmarshal: %w", unmarshalErr)
-	}
-	assocID := generateAssociationID(reqCtx.IDs)
-	rtb.Associations = append(rtb.Associations, EC2RTAssociation{AssociationID: assocID, SubnetID: subnetID})
-	newData, err := json.Marshal(rtb)
-	if err != nil {
-		return nil, fmt.Errorf("ec2 associateRouteTable marshal: %w", err)
-	}
-	if err := p.state.Put(context.Background(), ec2Namespace, key, newData); err != nil {
-		return nil, fmt.Errorf("ec2 associateRouteTable state.Put: %w", err)
-	}
-	type response struct {
-		XMLName       xml.Name `xml:"AssociateRouteTableResponse"`
-		XMLNS         string   `xml:"xmlns,attr"`
-		AssociationID string   `xml:"associationId"`
-	}
-	return ec2XMLResponse(http.StatusOK, response{XMLNS: "http://ec2.amazonaws.com/doc/2016-11-15/", AssociationID: assocID})
-}
-
-func (p *EC2Plugin) disassociateRouteTable(reqCtx *RequestContext, req *AWSRequest) (*AWSResponse, error) {
-	assocID := req.Params["AssociationId"]
-	allKeys, err := p.state.List(context.Background(), ec2Namespace, "rtb:"+reqCtx.AccountID+"/"+reqCtx.Region+"/")
-	if err != nil {
-		return nil, fmt.Errorf("ec2 disassociateRouteTable list: %w", err)
-	}
-	for _, k := range allKeys {
-		data, getErr := p.state.Get(context.Background(), ec2Namespace, k)
-		if getErr != nil || data == nil {
-			continue
-		}
-		var rtb EC2RouteTable
-		if json.Unmarshal(data, &rtb) != nil {
-			continue
-		}
-		newAssoc := rtb.Associations[:0]
-		found := false
-		for _, a := range rtb.Associations {
-			if a.AssociationID == assocID {
-				found = true
-			} else {
-				newAssoc = append(newAssoc, a)
-			}
-		}
-		if found {
-			rtb.Associations = newAssoc
-			newData, err := json.Marshal(rtb)
-			if err != nil {
-				return nil, fmt.Errorf("ec2 disassociateRouteTable marshal: %w", err)
-			}
-			if err := p.state.Put(context.Background(), ec2Namespace, k, newData); err != nil {
-				return nil, fmt.Errorf("ec2 disassociateRouteTable state.Put: %w", err)
-			}
-			break
-		}
-	}
-	type response struct {
-		XMLName xml.Name `xml:"DisassociateRouteTableResponse"`
 		XMLNS   string   `xml:"xmlns,attr"`
 		Return  bool     `xml:"return"`
 	}
@@ -3363,6 +3173,8 @@ func (p *EC2Plugin) disassociateRouteTable(reqCtx *RequestContext, req *AWSReque
 // route for the specified CIDR block already exists in this route table". The checks run in that
 // order, after the route table resolves, and a refused request writes nothing.
 func (p *EC2Plugin) createRoute(reqCtx *RequestContext, req *AWSRequest) (*AWSResponse, error) {
+	p.sgMu.Lock()
+	defer p.sgMu.Unlock()
 	rtbID := req.Params["RouteTableId"]
 	key := "rtb:" + reqCtx.AccountID + "/" + reqCtx.Region + "/" + rtbID
 	data, err := p.state.Get(context.Background(), ec2Namespace, key)
@@ -3397,6 +3209,7 @@ func (p *EC2Plugin) createRoute(reqCtx *RequestContext, req *AWSRequest) (*AWSRe
 	route.DestinationIPv6CIDR = dest.IPv6
 	route.DestinationPrefixListID = dest.PrefixList
 	route.State = state
+	route.Origin = ec2RouteOriginCreateRoute
 	rtb.Routes = append(rtb.Routes, route)
 	newData, err := json.Marshal(rtb)
 	if err != nil {
@@ -3422,6 +3235,8 @@ func (p *EC2Plugin) createRoute(reqCtx *RequestContext, req *AWSRequest) (*AWSRe
 // table"; a destination no route carries is InvalidRoute.NotFound. The target is resolved the
 // way CreateRoute resolves it (#1187).
 func (p *EC2Plugin) replaceRoute(reqCtx *RequestContext, req *AWSRequest) (*AWSResponse, error) {
+	p.sgMu.Lock()
+	defer p.sgMu.Unlock()
 	rtbID := req.Params["RouteTableId"]
 	key := "rtb:" + reqCtx.AccountID + "/" + reqCtx.Region + "/" + rtbID
 	data, err := p.state.Get(context.Background(), ec2Namespace, key)
@@ -3474,10 +3289,18 @@ func (p *EC2Plugin) replaceRoute(reqCtx *RequestContext, req *AWSRequest) (*AWSR
 	return ec2XMLResponse(http.StatusOK, response{XMLNS: "http://ec2.amazonaws.com/doc/2016-11-15/", Return: true})
 }
 
-// replaceRouteTableAssociation repoints an existing subnet association to a
+// replaceRouteTableAssociation repoints an existing subnet, gateway or main association to a
 // different route table, returning a new association ID (matching AWS, which
-// allocates a fresh rtbassoc-* on replacement).
+// allocates a fresh rtbassoc-* on replacement). The association stays in its VPC; see
+// [EC2Plugin.checkRouteTableAssociationMove]. It holds igwMu and then sgMu, as
+// [EC2Plugin.associateRouteTable] does: an edge association's gateway is checked and the
+// association written with no DetachInternetGateway between them. igwMu is taken before the
+// association is found, since the lock order puts it first.
 func (p *EC2Plugin) replaceRouteTableAssociation(reqCtx *RequestContext, req *AWSRequest) (*AWSResponse, error) {
+	p.igwMu.Lock()
+	defer p.igwMu.Unlock()
+	p.sgMu.Lock()
+	defer p.sgMu.Unlock()
 	assocID := req.Params["AssociationId"]
 	newRtbID := req.Params["RouteTableId"]
 
@@ -3501,7 +3324,7 @@ func (p *EC2Plugin) replaceRouteTableAssociation(reqCtx *RequestContext, req *AW
 	// Locate the existing association, capturing its subnet/main flag and the key of the
 	// route table holding it. Nothing is written until the association resolves too.
 	var moved EC2RTAssociation
-	var sourceKey string
+	var sourceKey, sourceVPC string
 	var sourceAssocs []EC2RTAssociation
 	found := false
 	for _, k := range allKeys {
@@ -3526,12 +3349,19 @@ func (p *EC2Plugin) replaceRouteTableAssociation(reqCtx *RequestContext, req *AW
 			}
 		}
 		if found {
-			sourceKey, sourceAssocs = k, remaining
+			sourceKey, sourceVPC, sourceAssocs = k, rtb.VPCID, remaining
 			break
 		}
 	}
 	if !found {
-		return nil, &AWSError{Code: "InvalidAssociationID.NotFound", Message: "association " + assocID + " not found", HTTPStatus: http.StatusBadRequest}
+		return nil, ec2RouteTableAssociationIDKind.notFoundError(assocID)
+	}
+	var target EC2RouteTable
+	if unmarshalErr := json.Unmarshal(data, &target); unmarshalErr != nil {
+		return nil, fmt.Errorf("ec2 replaceRouteTableAssociation unmarshal: %w", unmarshalErr)
+	}
+	if err := p.checkRouteTableAssociationMove(context.Background(), reqCtx, moved, sourceVPC, target); err != nil {
+		return nil, err
 	}
 
 	// Detach from the source. Re-read rather than reuse the loop's copy only if the source
@@ -3559,15 +3389,14 @@ func (p *EC2Plugin) replaceRouteTableAssociation(reqCtx *RequestContext, req *AW
 	// detach above, so when the caller replaced an association with one on the same route
 	// table it still carries the old entry; sourceAssocs is that read minus the moved
 	// association, which is what the append must build on.
-	var target EC2RouteTable
-	if unmarshalErr := json.Unmarshal(data, &target); unmarshalErr != nil {
-		return nil, fmt.Errorf("ec2 replaceRouteTableAssociation unmarshal: %w", unmarshalErr)
-	}
 	if sourceKey == newKey {
 		target.Associations = sourceAssocs
 	}
 	newAssocID := generateAssociationID(reqCtx.IDs)
-	target.Associations = append(target.Associations, EC2RTAssociation{AssociationID: newAssocID, SubnetID: moved.SubnetID, Main: moved.Main})
+	target.Associations = append(target.Associations, EC2RTAssociation{
+		AssociationID: newAssocID, SubnetID: moved.SubnetID, GatewayID: moved.GatewayID, Main: moved.Main,
+		State: ec2RouteTableAssociated,
+	})
 	newData, marshalErr := json.Marshal(target)
 	if marshalErr != nil {
 		return nil, fmt.Errorf("ec2 replaceRouteTableAssociation marshal: %w", marshalErr)
@@ -3576,19 +3405,16 @@ func (p *EC2Plugin) replaceRouteTableAssociation(reqCtx *RequestContext, req *AW
 		return nil, fmt.Errorf("ec2 replaceRouteTableAssociation put: %w", putErr)
 	}
 
-	type assocState struct {
-		State string `xml:"state"`
-	}
 	type response struct {
-		XMLName          xml.Name   `xml:"ReplaceRouteTableAssociationResponse"`
-		XMLNS            string     `xml:"xmlns,attr"`
-		NewAssociationID string     `xml:"newAssociationId"`
-		AssociationState assocState `xml:"associationState"`
+		XMLName          xml.Name                      `xml:"ReplaceRouteTableAssociationResponse"`
+		XMLNS            string                        `xml:"xmlns,attr"`
+		NewAssociationID string                        `xml:"newAssociationId"`
+		AssociationState ec2RouteTableAssociationState `xml:"associationState"`
 	}
 	return ec2XMLResponse(http.StatusOK, response{
 		XMLNS:            "http://ec2.amazonaws.com/doc/2016-11-15/",
 		NewAssociationID: newAssocID,
-		AssociationState: assocState{State: "associated"},
+		AssociationState: ec2RouteTableAssociationState{State: ec2RouteTableAssociated},
 	})
 }
 
@@ -3602,6 +3428,8 @@ func (p *EC2Plugin) replaceRouteTableAssociation(reqCtx *RequestContext, req *AW
 // InvalidRoute.NotFound, whose client-error-table gloss reads "Ensure that you indicate the exact
 // CIDR range for the route in the request".
 func (p *EC2Plugin) deleteRoute(reqCtx *RequestContext, req *AWSRequest) (*AWSResponse, error) {
+	p.sgMu.Lock()
+	defer p.sgMu.Unlock()
 	rtbID := req.Params["RouteTableId"]
 	key := "rtb:" + reqCtx.AccountID + "/" + reqCtx.Region + "/" + rtbID
 	data, err := p.state.Get(context.Background(), ec2Namespace, key)
@@ -3638,30 +3466,6 @@ func (p *EC2Plugin) deleteRoute(reqCtx *RequestContext, req *AWSRequest) (*AWSRe
 	}
 	type response struct {
 		XMLName xml.Name `xml:"DeleteRouteResponse"`
-		XMLNS   string   `xml:"xmlns,attr"`
-		Return  bool     `xml:"return"`
-	}
-	return ec2XMLResponse(http.StatusOK, response{XMLNS: "http://ec2.amazonaws.com/doc/2016-11-15/", Return: true})
-}
-
-func (p *EC2Plugin) deleteRouteTable(reqCtx *RequestContext, req *AWSRequest) (*AWSResponse, error) {
-	rtbID := req.Params["RouteTableId"]
-	if rtbID == "" {
-		return nil, ec2MissingParameter("RouteTableId")
-	}
-	key := "rtb:" + reqCtx.AccountID + "/" + reqCtx.Region + "/" + rtbID
-	existing, err := p.state.Get(context.Background(), ec2Namespace, key)
-	if err != nil {
-		return nil, fmt.Errorf("ec2 deleteRouteTable get: %w", err)
-	}
-	if lookupErr := ec2RequireResource(ec2RouteTableIDKind, rtbID, existing != nil); lookupErr != nil {
-		return nil, lookupErr
-	}
-	if err := p.state.Delete(context.Background(), ec2Namespace, key); err != nil {
-		return nil, fmt.Errorf("ec2 deleteRouteTable: %w", err)
-	}
-	type response struct {
-		XMLName xml.Name `xml:"DeleteRouteTableResponse"`
 		XMLNS   string   `xml:"xmlns,attr"`
 		Return  bool     `xml:"return"`
 	}
@@ -6486,6 +6290,9 @@ type ec2NatItem struct {
 	ConnectivityType string           `xml:"connectivityType"`
 	CreateTime       string           `xml:"createTime"`
 	Addresses        []ec2NatAddrItem `xml:"natGatewayAddressSet>item"`
+	// Tags are the gateway's tags, omitted when it carries none (#1736). The page's one sample is
+	// a tagged gateway, and Terraform reads tags back from this describe.
+	Tags *ec2TagSetXML `xml:"tagSet,omitempty"`
 }
 
 // ec2NatItemFor renders gw as the published NatGateway element, with the state an observation
@@ -6505,6 +6312,7 @@ func ec2NatItemFor(gw EC2NATGateway, observed ec2NatObservation) ec2NatItem {
 			PublicIP:     gw.PublicIP,
 			PrivateIP:    gw.PrivateIP,
 		}},
+		Tags: ec2TagSet(gw.Tags),
 	}
 }
 
@@ -6825,7 +6633,7 @@ func (p *EC2Plugin) describeNatGateways(reqCtx *RequestContext, req *AWSRequest)
 		if stateVals, ok := filters["state"]; ok && !ec2FilterAccepts(stateVals, observed.State) {
 			continue
 		}
-		if vpcVals, ok := filters["vpc-id"]; ok && !ec2FilterAccepts(vpcVals, gw.VPCID) {
+		if !ec2NatGatewayMatchesFilters(gw, filters) {
 			continue
 		}
 		resp.NatGateways = append(resp.NatGateways, ec2NatItemFor(gw, observed))

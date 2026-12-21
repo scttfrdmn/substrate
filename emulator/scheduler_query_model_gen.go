@@ -242,6 +242,9 @@ var schedQueryModel = map[string]map[string]map[string]schedQueryHint{ //nolint:
 			"Filters[].Values": {Name: "Value"},
 			"PublicIps":        {Name: "PublicIp"},
 		},
+		"DescribeAddressesAttribute": {
+			"AllocationIds": {Name: "AllocationId"},
+		},
 		"DescribeAvailabilityZones": {
 			"Filters":          {Name: "Filter"},
 			"Filters[].Values": {Name: "Value"},

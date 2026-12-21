@@ -190,7 +190,7 @@ func (p *EC2Plugin) createDefaultVPCResources(ctx context.Context, reqCtx *Reque
 		return nil, fmt.Errorf("ec2 default VPC index internet gateway: %w", err)
 	}
 
-	if _, err := p.createRouteTableForVPC(reqCtx, vpcID, ec2DefaultVPCCIDR, true, igwID); err != nil {
+	if _, err := p.createRouteTableForVPC(reqCtx, vpcID, ec2DefaultVPCCIDR, true, igwID, nil); err != nil {
 		return nil, fmt.Errorf("ec2 default VPC main route table: %w", err)
 	}
 

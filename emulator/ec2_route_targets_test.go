@@ -30,7 +30,12 @@ func newEC2RouteTableFixture(t *testing.T, ts *httptest.Server) ec2RouteTableFix
 	return ec2RouteTableFixture{vpcID: vpcID, rtbID: doc.ID}
 }
 
-// routeItems returns the raw routeSet>item elements of the fixture's table, in order.
+// ec2LocalRouteItem is the local route a table is created with, which routeItems leaves out.
+const ec2LocalRouteItem = "<item><destinationCidrBlock>10.50.0.0/16</destinationCidrBlock><gatewayId>local</gatewayId>" +
+	"<state>active</state><origin>CreateRouteTable</origin></item>"
+
+// routeItems returns the raw routeSet>item elements of the fixture's table, in order, less the
+// local route the table was created with.
 func (f ec2RouteTableFixture) routeItems(t *testing.T, ts *httptest.Server) []string {
 	t.Helper()
 	resp := ec2Request(t, ts, map[string]string{"Action": "DescribeRouteTables", "RouteTableId.1": f.rtbID})
@@ -43,7 +48,7 @@ func (f ec2RouteTableFixture) routeItems(t *testing.T, ts *httptest.Server) []st
 	set, _, _ := strings.Cut(rest, "</routeSet>")
 	var out []string
 	for _, part := range strings.Split(set, "<item>") {
-		if item, _, found := strings.Cut(part, "</item>"); found {
+		if item, _, found := strings.Cut(part, "</item>"); found && "<item>"+item+"</item>" != ec2LocalRouteItem {
 			out = append(out, "<item>"+item+"</item>")
 		}
 	}
@@ -76,46 +81,46 @@ func TestEC2_CreateRoute_EveryTargetUnderItsOwnElement(t *testing.T) {
 		params map[string]string
 		want   string
 	}{
-		{"an internet gateway, byte-identical to before",
+		{"an internet gateway",
 			map[string]string{"DestinationCidrBlock": "0.0.0.0/0", "GatewayId": igw},
 			"<item><destinationCidrBlock>0.0.0.0/0</destinationCidrBlock><gatewayId>" + igw +
-				"</gatewayId><state>active</state></item>"},
+				"</gatewayId><state>active</state><origin>CreateRoute</origin></item>"},
 		{"a NAT gateway",
 			map[string]string{"DestinationCidrBlock": "10.60.0.0/16", "NatGatewayId": nat},
 			"<item><destinationCidrBlock>10.60.0.0/16</destinationCidrBlock><natGatewayId>" + nat +
-				"</natGatewayId><state>active</state></item>"},
+				"</natGatewayId><state>active</state><origin>CreateRoute</origin></item>"},
 		{"a NAT instance, with its owner",
 			map[string]string{"DestinationCidrBlock": "10.61.0.0/16", "InstanceId": instance},
 			"<item><destinationCidrBlock>10.61.0.0/16</destinationCidrBlock><instanceId>" + instance +
-				"</instanceId><instanceOwnerId>123456789012</instanceOwnerId><state>active</state></item>"},
+				"</instanceId><instanceOwnerId>123456789012</instanceOwnerId><state>active</state><origin>CreateRoute</origin></item>"},
 		{"a network interface, stored unresolved",
 			map[string]string{"DestinationCidrBlock": "10.62.0.0/16", "NetworkInterfaceId": "eni-0123456789abcdef0"},
 			"<item><destinationCidrBlock>10.62.0.0/16</destinationCidrBlock><networkInterfaceId>eni-0123456789abcdef0" +
-				"</networkInterfaceId><state>active</state></item>"},
+				"</networkInterfaceId><state>active</state><origin>CreateRoute</origin></item>"},
 		{"a transit gateway",
 			map[string]string{"DestinationCidrBlock": "10.63.0.0/16", "TransitGatewayId": "tgw-0123456789abcdef0"},
 			"<item><destinationCidrBlock>10.63.0.0/16</destinationCidrBlock><transitGatewayId>tgw-0123456789abcdef0" +
-				"</transitGatewayId><state>active</state></item>"},
+				"</transitGatewayId><state>active</state><origin>CreateRoute</origin></item>"},
 		{"a VPC peering connection",
 			map[string]string{"DestinationCidrBlock": "10.64.0.0/16", "VpcPeeringConnectionId": "pcx-111aaa22"},
 			"<item><destinationCidrBlock>10.64.0.0/16</destinationCidrBlock><vpcPeeringConnectionId>pcx-111aaa22" +
-				"</vpcPeeringConnectionId><state>active</state></item>"},
+				"</vpcPeeringConnectionId><state>active</state><origin>CreateRoute</origin></item>"},
 		{"a Gateway Load Balancer endpoint renders as gatewayId, the element API_Route has for it",
 			map[string]string{"DestinationCidrBlock": "10.65.0.0/16", "VpcEndpointId": "vpce-0123456789abcdef0"},
 			"<item><destinationCidrBlock>10.65.0.0/16</destinationCidrBlock><gatewayId>vpce-0123456789abcdef0" +
-				"</gatewayId><state>active</state></item>"},
+				"</gatewayId><state>active</state><origin>CreateRoute</origin></item>"},
 		{"an IPv6 destination to an egress-only gateway",
 			map[string]string{"DestinationIpv6CidrBlock": "::/0", "EgressOnlyInternetGatewayId": "eigw-1234567890abc1234"},
 			"<item><destinationIpv6CidrBlock>::/0</destinationIpv6CidrBlock><egressOnlyInternetGatewayId>" +
-				"eigw-1234567890abc1234</egressOnlyInternetGatewayId><state>active</state></item>"},
+				"eigw-1234567890abc1234</egressOnlyInternetGatewayId><state>active</state><origin>CreateRoute</origin></item>"},
 		{"a prefix-list destination to a core network",
 			map[string]string{"DestinationPrefixListId": "pl-63a5400a", "CoreNetworkArn": "arn:aws:networkmanager::123456789012:core-network/core-network-1"},
 			"<item><destinationPrefixListId>pl-63a5400a</destinationPrefixListId><coreNetworkArn>" +
-				"arn:aws:networkmanager::123456789012:core-network/core-network-1</coreNetworkArn><state>active</state></item>"},
+				"arn:aws:networkmanager::123456789012:core-network/core-network-1</coreNetworkArn><state>active</state><origin>CreateRoute</origin></item>"},
 		{"the page's canonicalisation example",
 			map[string]string{"DestinationCidrBlock": "100.68.0.18/18", "CarrierGatewayId": "cagw-0123456789abcdef0"},
 			"<item><destinationCidrBlock>100.68.0.0/18</destinationCidrBlock><carrierGatewayId>cagw-0123456789abcdef0" +
-				"</carrierGatewayId><state>active</state></item>"},
+				"</carrierGatewayId><state>active</state><origin>CreateRoute</origin></item>"},
 	}
 	for _, tc := range tests {
 		ec2OK(t, ts, f.create(tc.params))
@@ -188,11 +193,11 @@ func TestEC2_ReplaceRoute_SharesTheParser(t *testing.T) {
 	}
 	ec2OK(t, ts, replace(map[string]string{"DestinationCidrBlock": "0.0.0.0/0", "NatGatewayId": nat}))
 	assert.Equal(t, []string{"<item><destinationCidrBlock>0.0.0.0/0</destinationCidrBlock><natGatewayId>" + nat +
-		"</natGatewayId><state>active</state></item>"}, f.routeItems(t, ts), "the gateway target is cleared")
+		"</natGatewayId><state>active</state><origin>CreateRoute</origin></item>"}, f.routeItems(t, ts), "the gateway target is cleared")
 
 	ec2OK(t, ts, replace(map[string]string{"DestinationCidrBlock": "0.0.0.0/0", "LocalTarget": "true"}))
 	assert.Equal(t, []string{"<item><destinationCidrBlock>0.0.0.0/0</destinationCidrBlock><gatewayId>local" +
-		"</gatewayId><state>active</state></item>"}, f.routeItems(t, ts))
+		"</gatewayId><state>active</state><origin>CreateRoute</origin></item>"}, f.routeItems(t, ts))
 
 	ec2RequireRefusal(t, ts, replace(map[string]string{"DestinationCidrBlock": "0.0.0.0/0"}), "MissingParameter")
 	ec2RequireRefusal(t, ts, replace(map[string]string{
@@ -239,7 +244,7 @@ func TestEC2_Route_NonCanonicalDestinationFindsItsRoute(t *testing.T) {
 		"DestinationCidrBlock": "100.68.0.18/18", "VpcPeeringConnectionId": "pcx-111aaa22",
 	})
 	assert.Equal(t, []string{"<item><destinationCidrBlock>100.68.0.0/18</destinationCidrBlock><vpcPeeringConnectionId>" +
-		"pcx-111aaa22</vpcPeeringConnectionId><state>active</state></item>"}, f.routeItems(t, ts))
+		"pcx-111aaa22</vpcPeeringConnectionId><state>active</state><origin>CreateRoute</origin></item>"}, f.routeItems(t, ts))
 
 	del := map[string]string{"Action": "DeleteRoute", "RouteTableId": f.rtbID, "DestinationCidrBlock": "100.68.0.18/18"}
 	ec2OK(t, ts, del)
@@ -267,11 +272,11 @@ func TestEC2_Route_UnavailableTargetIsBlackhole(t *testing.T) {
 	ec2OK(t, ts, f.create(map[string]string{"DestinationCidrBlock": "10.81.0.0/16", "InstanceId": instance}))
 	assert.Equal(t, []string{
 		"<item><destinationCidrBlock>0.0.0.0/0</destinationCidrBlock><natGatewayId>" + nat +
-			"</natGatewayId><state>blackhole</state></item>",
+			"</natGatewayId><state>blackhole</state><origin>CreateRoute</origin></item>",
 		"<item><destinationCidrBlock>10.80.0.0/16</destinationCidrBlock><instanceId>" + instance +
-			"</instanceId><instanceOwnerId>123456789012</instanceOwnerId><state>active</state></item>",
+			"</instanceId><instanceOwnerId>123456789012</instanceOwnerId><state>active</state><origin>CreateRoute</origin></item>",
 		"<item><destinationCidrBlock>10.81.0.0/16</destinationCidrBlock><instanceId>" + instance +
-			"</instanceId><instanceOwnerId>123456789012</instanceOwnerId><state>blackhole</state></item>",
+			"</instanceId><instanceOwnerId>123456789012</instanceOwnerId><state>blackhole</state><origin>CreateRoute</origin></item>",
 	}, f.routeItems(t, ts), "a route made while its instance ran keeps active (#1552)")
 
 	ec2OK(t, ts, map[string]string{
@@ -300,5 +305,5 @@ func TestEC2_Route_StoredBeforeTargetFieldsReadsAsGatewayID(t *testing.T) {
 	require.NoError(t, state.Put(context.Background(), "ec2", key, patched))
 
 	assert.Equal(t, []string{"<item><destinationCidrBlock>0.0.0.0/0</destinationCidrBlock><gatewayId>nat-0123456789abcdef0" +
-		"</gatewayId><state>active</state></item>"}, f.routeItems(t, ts))
+		"</gatewayId><state>active</state><origin>CreateRoute</origin></item>"}, f.routeItems(t, ts))
 }

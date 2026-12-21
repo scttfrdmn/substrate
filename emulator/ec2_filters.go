@@ -387,20 +387,22 @@ func ec2SecurityGroupFilterSpec() ec2FilterSpec {
 
 // ec2RouteTableFilterSpec is DescribeRouteTables' filter set, from
 // https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_DescribeRouteTables.html.
+//
+// All twenty documented names are evaluated, by [ec2RouteTableMatchesFilter] (#1736). Terraform
+// finds a VPC's main route table by association.main and vpc-id, and waits on a new association
+// by association.route-table-association-id, so an inert name there answered every table.
 func ec2RouteTableFilterSpec() ec2FilterSpec {
 	return ec2FilterSpec{
 		tagValueFilter: true,
 		evaluated: []string{
-			"association.route-table-id", "association.subnet-id", "vpc-id",
-		},
-		accepted: []string{
 			"association.gateway-id", "association.main",
-			"association.route-table-association-id", "owner-id", "route-table-id",
+			"association.route-table-association-id", "association.route-table-id",
+			"association.subnet-id", "owner-id", "route-table-id",
 			"route.destination-cidr-block", "route.destination-ipv6-cidr-block",
 			"route.destination-prefix-list-id",
 			"route.egress-only-internet-gateway-id", "route.gateway-id",
 			"route.instance-id", "route.nat-gateway-id", "route.origin", "route.state",
-			"route.transit-gateway-id", "route.vpc-peering-connection-id", "tag-key",
+			"route.transit-gateway-id", "route.vpc-peering-connection-id", "tag-key", "vpc-id",
 		},
 	}
 }
@@ -408,12 +410,11 @@ func ec2RouteTableFilterSpec() ec2FilterSpec {
 // ec2NatGatewayFilterSpec is DescribeNatGateways' filter set, from
 // https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_DescribeNatGateways.html.
 //
-// AWS's narrowest tag-bearing set, at six names.
+// AWS's narrowest tag-bearing set, at six names, all evaluated (#1736).
 func ec2NatGatewayFilterSpec() ec2FilterSpec {
 	return ec2FilterSpec{
 		tagValueFilter: true,
-		evaluated:      []string{"state", "vpc-id"},
-		accepted:       []string{"nat-gateway-id", "subnet-id", "tag-key"},
+		evaluated:      []string{"nat-gateway-id", "state", "subnet-id", "tag-key", "vpc-id"},
 	}
 }
 
