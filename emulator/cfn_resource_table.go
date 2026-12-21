@@ -41,6 +41,7 @@ var cfnResourceDeployers = map[string]cfnDeployFunc{
 	"AWS::IAM::Group":                             (*StackDeployer).deployIAMGroup,
 	"AWS::S3::Bucket":                             (*StackDeployer).deployS3Bucket,
 	"AWS::S3::BucketPolicy":                       (*StackDeployer).deployS3BucketPolicy,
+	"AWS::S3::AccessPoint":                        (*StackDeployer).deployS3AccessPoint,
 	"AWS::Lambda::Function":                       (*StackDeployer).deployLambdaFunction,
 	"AWS::SQS::Queue":                             (*StackDeployer).deploySQSQueue,
 	"AWS::DynamoDB::Table":                        (*StackDeployer).deployDynamoDBTable,

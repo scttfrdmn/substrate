@@ -193,6 +193,7 @@ func RegisterDefaultPlugins(
 		{&DynamoDBPlugin{}, "dynamodb", nil},
 		{&EC2Plugin{}, "ec2", ec2Opts},
 		{&S3Plugin{}, "s3", registryOpt},
+		{&S3ControlPlugin{}, "s3control", registryOpt},
 		{&CloudFormationPlugin{}, "cloudformation", cfnOpts},
 		{&ELBPlugin{}, "elb", registryOpt},
 		{&Route53Plugin{}, "route53", nil},

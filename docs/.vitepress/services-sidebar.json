@@ -263,6 +263,10 @@
       "link": "/reference/s3"
     },
     {
+      "text": "S3 Control",
+      "link": "/reference/s3control"
+    },
+    {
       "text": "SageMaker",
       "link": "/reference/sagemaker"
     },

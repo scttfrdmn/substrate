@@ -1185,6 +1185,7 @@ var typePriority = map[string]int{
 	"AWS::DynamoDB::Table":      2,
 	"AWS::S3::Bucket":           2,
 	"AWS::S3::BucketPolicy":     3,
+	"AWS::S3::AccessPoint":      3,
 	"AWS::EC2::Subnet":          2,
 	"AWS::EC2::SecurityGroup":   2,
 	"AWS::EC2::InternetGateway": 2,

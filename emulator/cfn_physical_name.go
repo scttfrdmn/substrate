@@ -87,6 +87,9 @@ var cfnGeneratedNameTypes = map[string]cfnNameConstraint{
 	// A bucket name is globally unique, lowercase, and 3–63 characters
 	// (validateBucketName enforces the same range).
 	"AWS::S3::Bucket": {maxLen: 63, lower: true, nameProp: "BucketName"},
+	// An access point name is 3 to 50 lowercase letters, digits and hyphens, unique per account and
+	// Region (the Name property's pattern and limits on the AWS::S3::AccessPoint page).
+	"AWS::S3::AccessPoint": {maxLen: 50, lower: true, nameProp: "Name"},
 
 	// A DynamoDB table name is unique within a Region. CreateTable's own limit is
 	// 1–1024 characters because the parameter also accepts a table ARN; the

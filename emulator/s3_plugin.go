@@ -685,6 +685,13 @@ func (p *S3Plugin) createBucket(reqCtx *RequestContext, req *AWSRequest, bucket 
 	if refusal := s3CreateBucketACLRefusal(req.Headers, bucket, ownership, region); refusal != nil {
 		return refusal, nil
 	}
+	// The creating account's Block Public Access refuses a public ACL on the new bucket (#1717).
+	if refusal, err := p.s3AccountBlocksPublicCreateACL(ctx, accountID,
+		s3RequestACL(req.Headers, bucket, s3ACLBucket), req.Headers); err != nil {
+		return nil, fmt.Errorf("s3 CreateBucket: %w", err)
+	} else if refusal != nil {
+		return refusal, nil
+	}
 
 	b := S3Bucket{
 		Name:         bucket,
@@ -712,9 +719,9 @@ func (p *S3Plugin) createBucket(reqCtx *RequestContext, req *AWSRequest, bucket 
 	// outlive a DeleteBucket. Nothing between the two writes can fail, so there is
 	// no window in which one lands without the other.
 	//
-	// Block Public Access is not consulted here, and deliberately: substrate models
-	// no account-level configuration, and a bucket-level one cannot exist before the
-	// bucket does. See [S3Plugin.s3CreateBucketACL].
+	// Block Public Access was consulted above, at the account level only: a
+	// bucket-level configuration cannot exist before the bucket does. See
+	// [S3Plugin.s3CreateBucketACL].
 	if err := p.s3CreateBucketACL(ctx, req, bucket); err != nil {
 		return nil, err
 	}
@@ -809,19 +816,14 @@ func (p *S3Plugin) s3StoreObjectACL(ctx context.Context, bucket, key string, acl
 // A CreateBucket that does not name an ACL must report the default, not whatever a
 // predecessor stored.
 //
-// **Block Public Access cannot refuse a CreateBucket in substrate, and that is a
-// stated scope boundary rather than an oversight** (#470). Real S3 refuses one:
-// "if your desired bucket ACL grants public access, you must first create the
-// bucket (without the bucket ACL) and then explicitly disable Block Public Access
-// on the bucket before using PutBucketAcl to set the ACL. If you try to create a
-// bucket with a public ACL, the request will fail." But the configuration that
-// refuses it is the *account-level* one — a bucket-level configuration cannot
-// exist before the bucket — and substrate models no account-level Block Public
-// Access at all. Inventing one to gate this single operation would be modeling a
-// control the emulator does not otherwise have, and would refuse a create that
-// every consumer's current fixtures expect to succeed. The bucket ACL a create
-// stores is enforced from then on: PutObject, PutObjectAcl and PutBucketAcl all
-// consult the bucket's configuration.
+// Block Public Access refuses a public create ACL before this is reached, and only
+// through the creating account's configuration ([S3Plugin.s3AccountBlocksPublicCreateACL]):
+// "If you try to create a bucket with a public ACL, the request will fail", and the
+// configuration that refuses it is the account-level one, because a bucket-level
+// configuration cannot exist before the bucket does (#470, #1717). An account with no
+// configuration accepts the create, since substrate does not apply S3's April 2023
+// default. The bucket ACL a create stores is enforced from then on: PutObject,
+// PutObjectAcl and PutBucketAcl all consult the bucket's and its owner's configuration.
 func (p *S3Plugin) s3CreateBucketACL(ctx context.Context, req *AWSRequest, bucket string) error {
 	if req == nil {
 		return nil

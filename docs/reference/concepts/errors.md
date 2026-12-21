@@ -731,7 +731,7 @@ the request's ID.
 
 | Family | Plugins | Document | Source |
 |---|---|---|---|
-| Query (and REST-XML) | CloudFormation, CloudFront, CloudWatch (Query), ElastiCache, ELB, IAM, RDS, Redshift, Route 53, SNS, STS | `<ErrorResponse><Error><Type>Sender</Type><Code>…</Code><Message>…</Message></Error><RequestId>…</RequestId></ErrorResponse>`. `Type` is `Receiver` for a 5xx or a modeled server fault ([#1413](https://github.com/scttfrdmn/substrate/issues/1413)) | smithy [awsQuery](https://smithy.io/2.0/aws/protocols/aws-query-protocol.html) and [restXml](https://smithy.io/2.0/aws/protocols/aws-restxml-protocol.html) error serialization; the SQS developer guide's [XML error response](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-api-responses.html) quotes the same document from the service |
+| Query (and REST-XML) | CloudFormation, CloudFront, CloudWatch (Query), ElastiCache, ELB, IAM, RDS, Redshift, Route 53, S3 Control, SNS, STS | `<ErrorResponse><Error><Type>Sender</Type><Code>…</Code><Message>…</Message></Error><RequestId>…</RequestId></ErrorResponse>`. `Type` is `Receiver` for a 5xx or a modeled server fault ([#1413](https://github.com/scttfrdmn/substrate/issues/1413)) | smithy [awsQuery](https://smithy.io/2.0/aws/protocols/aws-query-protocol.html) and [restXml](https://smithy.io/2.0/aws/protocols/aws-restxml-protocol.html) error serialization; the SQS developer guide's [XML error response](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-api-responses.html) quotes the same document from the service |
 | EC2 | EC2 | `<Response><Errors><Error><Code>…</Code><Message>…</Message></Error></Errors><RequestID>…</RequestID></Response>` — plural `Errors`, capital-D `RequestID` | [Error codes for the Amazon EC2 API](https://docs.aws.amazon.com/AWSEC2/latest/APIReference/errors-overview.html), "Example error response"; smithy [ec2Query](https://smithy.io/2.0/aws/protocols/aws-ec2-query-protocol.html) |
 | S3 | S3 | bare `<Error>…<RequestId>SUBSTRATE</RequestId></Error>` | unchanged — see below |
 | JSON, REST-JSON, RPC v2 CBOR | the rest | no request ID in the body | — |
@@ -778,24 +778,16 @@ is a Query document.
 | `Smithy-Protocol: rpc-v2-cbor`, or a CBOR body at `/service/{Service}/operation/{Operation}` | RPC v2 CBOR: a CBOR map with `__type`, and the `Smithy-Protocol` response header |
 | `X-Amz-Target`, or an `application/x-amz-json-1.x` Content-Type | JSON RPC: `__type` in a JSON body |
 | an `Action` parameter, in the query string or a form body (even one with a malformed escape elsewhere) | Query: the `ErrorResponse` document above, `Type` `Receiver` |
-| none of these, on an S3 Control host | the same `ErrorResponse` document, which the REST-XML parsers read |
 | none of these | REST-JSON: the code in the `X-Amzn-ErrorType` header and a JSON body |
 
 A form-encoded Content-Type alone does not make a request Query. curl's `-d` sends one with any body,
 including JSON to a REST path, and only the `Action` names a Query operation.
 
 REST-JSON and REST-XML requests cannot be told apart, since a REST call names its operation by
-method and path, so the service decides that row. Of the 445 models in the botocore release the
-wire model is vendored from, four are REST-XML — CloudFront, Route 53, S3 and S3 Control — and
-only S3 Control has no plugin. REST-JSON is the protocol of 265 of them, and it is the answer
-for any other REST request, which is what EKS and FIS clients parse.
-
-The S3 Control row applies to its `amazonaws.com` endpoints: `s3-control.{region}`,
-`s3-control-fips.{region}` and either with `.dualstack`, each with or without the `{AccountId}.`
-prefix the SDKs add. A client pointed at a custom endpoint sends `{AccountId}.localhost` signed for
-`s3`, which no host label identifies. Substrate routes it to the S3 plugin, which reads the account
-ID as a bucket name and answers `NoSuchBucket`. Routing S3 Control there is
-[#1717](https://github.com/scttfrdmn/substrate/issues/1717).
+method and path. Of the 445 models in the botocore release the wire model is vendored from, four
+are REST-XML: CloudFront, Route 53, S3 and S3 Control. All four are emulated, so none reaches this
+classification. REST-JSON is the protocol of 265 of them, and it is the answer for any other REST
+request, which is what EKS and FIS clients parse.
 
 The authorization gate's code follows the same classification, so a refusal for such a service is
 `AccessDeniedException` in a JSON or CBOR envelope and `AccessDenied` in an XML one.

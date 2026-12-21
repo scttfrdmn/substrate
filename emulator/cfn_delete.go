@@ -55,6 +55,8 @@ var cfnResourceDeleters = map[string]cfnDeleteRequestFunc{
 	},
 	// The policy, not the bucket: DeleteBucketPolicy on the bucket it was applied to (#1606).
 	"AWS::S3::BucketPolicy": cfnS3BucketPolicyDeleter,
+	// DeleteAccessPoint, which takes the access point's policy with it (#1717).
+	"AWS::S3::AccessPoint": cfnS3AccessPointDeleter,
 	// The CDK's routing and permission types (#1605).
 	"AWS::EC2::Route":                       cfnEC2RouteDeleter,
 	"AWS::EC2::SubnetRouteTableAssociation": cfnSubnetRouteTableAssociationDeleter,
@@ -1100,7 +1102,9 @@ var cfnDeleteAbsentCodes = map[string]bool{
 	// recorded by an older substrate replays the old code, and a stack mid-delete must
 	// still read it as an absence.
 	"NatGatewayNotFound": true,
-	"NoSuchBucket":       true,
+	// S3 Control DeleteAccessPoint (#1717).
+	"NoSuchAccessPoint": true,
+	"NoSuchBucket":      true,
 	// AWS Config's three not-found codes. Each is HTTP 400 rather than 404 — every
 	// Config exception is — so nothing but the code identifies them as an absence.
 	"NoSuchConfigRuleException":            true,

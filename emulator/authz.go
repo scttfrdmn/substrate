@@ -1092,6 +1092,8 @@ func (a *AuthController) buildResourceARN(reqCtx *RequestContext, req *AWSReques
 	switch req.Service {
 	case "s3":
 		return buildS3ARN(req)
+	case s3controlNamespace:
+		return s3controlAuthzResourceARN(req, region, acct)
 	case "iam":
 		// An IAM operation whose resource [iamAuthzResources] could not resolve: one AWS
 		// publishes no resource types for, such as ListUsers, or one whose name parameter
@@ -1290,6 +1292,9 @@ func (a *AuthController) resourceTagsFor(reqCtx *RequestContext, req *AWSRequest
 	var tags map[string]string
 
 	switch req.Service {
+	case s3controlNamespace:
+		tags = s3controlAuthzResourceTags(a.state, req, region, acct)
+
 	case "s3":
 		bucket := bucketFromPath(req.Path)
 		if bucket == "" {
@@ -1520,6 +1525,13 @@ func addRequestTags(condCtx map[string]string, req *AWSRequest) {
 			for _, t := range asgParseTags(req.Params) {
 				condCtx["aws:RequestTag/"+t.Key] = t.Value
 			}
+		}
+
+	case s3controlNamespace:
+		// TagResource and CreateAccessPoint carry Tags in their XML body; UntagResource names
+		// its keys in tagKeys query parameters.
+		for k, v := range s3controlAuthzRequestTags(req) {
+			condCtx["aws:RequestTag/"+k] = v
 		}
 
 	case "s3":

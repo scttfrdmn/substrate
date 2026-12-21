@@ -229,6 +229,10 @@
       "apiVersion": "2006-03-01",
       "operations": 68
     },
+    "s3control": {
+      "apiVersion": "2018-08-20",
+      "operations": 14
+    },
     "sagemaker": {
       "apiVersion": "2017-07-24",
       "operations": 10

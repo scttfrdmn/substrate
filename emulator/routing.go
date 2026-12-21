@@ -35,6 +35,8 @@ type PluginRouting struct {
 	// Hosts are complete example endpoint hosts, one per distinct shape a client dials.
 	Hosts []string
 	// SigningNames are the SigV4 credential-scope service names a client may sign with.
+	// Empty for a plugin whose signing name is another plugin's and which a request
+	// signal other than the credential scope separates; Why says which.
 	SigningNames []string
 	// RoutesTo names the plugin that Hosts and SigningNames resolve to when it is
 	// deliberately not this one. Empty means they resolve to this plugin.
@@ -532,6 +534,19 @@ var pluginRouting = map[string]PluginRouting{
 		Hosts:        []string{"s3.us-east-1.amazonaws.com"},
 		SigningNames: []string{"s3"},
 		Source:       "botocore s3 service-2.json",
+	},
+	"s3control": {
+		Display:  "S3 Control",
+		Protocol: "REST/XML",
+		Hosts: []string{
+			"123456789012.s3-control.us-east-1.amazonaws.com",
+			"s3-control.us-east-1.amazonaws.com",
+		},
+		Why: "No signing name: S3 Control signs for s3, which resolves to the S3 plugin. A " +
+			"custom endpoint carries no s3-control host label either, so ParseAWSRequest " +
+			"separates the two on the /v20180820/ path every s3control requestUri carries " +
+			"together with the x-amz-account-id header, which no S3 operation sends (#1717).",
+		Source: "botocore s3control service-2.json",
 	},
 	"sagemaker": {
 		Display:      "SageMaker",

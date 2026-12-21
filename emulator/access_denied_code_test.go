@@ -50,6 +50,7 @@ func TestAccessDeniedCodeFor_TracksTheWireProtocol(t *testing.T) {
 		{"iam is query xml", "iam", "application/x-amz-json-1.1", "AccessDenied"},
 		{"cloudformation is query xml", "cloudformation", "", "AccessDenied"},
 		{"sns is query xml", "sns", "", "AccessDenied"},
+		{"s3control is rest xml with an ErrorResponse", "s3control", "", "AccessDenied"},
 
 		// S3 and EC2 have their own error documents but are still XML-family, and
 		// s3_publicaccess.go already documents the bare code for S3.
@@ -76,15 +77,13 @@ func TestAccessDeniedCodeFor_TracksTheWireProtocol(t *testing.T) {
 		{"apigateway is rest json", "apigateway", "application/json", "AccessDeniedException"},
 
 		// An unregistered service is classified from the request (#1614): a JSON RPC
-		// body, an Action parameter, and otherwise REST — REST-JSON unless the service
-		// is one of the rest-xml ones. A form Content-Type alone is not a Query
+		// body, an Action parameter, and otherwise REST-JSON. A form Content-Type alone is not a Query
 		// request, and an Action is not something a Content-Type can carry, so this
 		// table has no Query row; TestUnemulatedService_AccessDeniedFollowsTheEnvelope
 		// has one.
 		{"unknown with a json body", "notaservice", "application/x-amz-json-1.1", "AccessDeniedException"},
 		{"unknown with only a form content type is rest json", "notaservice", "application/x-www-form-urlencoded; charset=utf-8", "AccessDeniedException"},
 		{"unknown with no content type is rest json", "notaservice", "", "AccessDeniedException"},
-		{"unknown rest-xml service", "s3-control", "", "AccessDenied"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

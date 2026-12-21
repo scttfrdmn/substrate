@@ -272,7 +272,10 @@ type S3BucketPolicy struct {
 // public ACL on PutBucketAcl/PutObjectAcl and BlockPublicPolicy refuses a public
 // bucket policy on PutBucketPolicy, both with 403 AccessDenied and without storing
 // anything (#458). See s3_publicaccess.go for the definitions of "public", which
-// are not the obvious ones.
+// are not the obvious ones. The same type records the account-level configuration
+// S3 Control's PutPublicAccessBlock writes and an access point's own settings, and a
+// write is refused when the bucket's or its owner account's configuration sets the
+// setting (#1717).
 //
 // IgnorePublicAcls and RestrictPublicBuckets stay recorded-only. Both govern how an
 // incoming request is evaluated against an ACL or policy already in place rather
