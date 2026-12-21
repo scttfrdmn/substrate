@@ -26,6 +26,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - IAM: a REST service's operation comes only from method and path; a decoy `Action` parameter or `X-Amz-Target` no longer names the action authorized while another runs (#1787).
 - Docs: an npm `overrides` entry builds the site with vite 6.4.6, clearing the six dev-server advisories VitePress 1.x's vite 5 range left open (#1762).
 - S3: a request naming `versionId` authorizes as the version action and reports `s3:VersionId` to conditions; DeleteObjects is authorized per object (#1788).
+- IAM: requests are decided as AWS's actions (`kafka:DeleteCluster`, not `msk:DeleteCluster`), so a Deny written for AWS applies; multi-action operations need every action (#1793).
 
 ### Compatibility
 
@@ -39,6 +40,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - S3: `HeadObject` and `SelectObjectContent` authorize as `s3:GetObject`; replace a policy's `s3:HeadObject` with `s3:GetObject` (#1788).
 - S3: grant `s3:GetObjectAttributes` beside `s3:GetObject` for `GetObjectAttributes` (with `versionId`, `s3:GetObjectVersionAttributes` beside `s3:GetObjectVersion`), and `s3:GetObjectTorrent` or `s3:GetObjectVersionTorrent` for `GetObjectTorrent` (#1788).
 - S3: `DeleteObjects` is authorized per `<Object>` against `arn:aws:s3:::<bucket>/<key>`, so grant `s3:DeleteObject` on object ARNs, not only the bucket ARN. A refused key comes back as a per-key `AccessDenied` in a `200` (#1788).
+- IAM: a policy naming substrate's plugin names grants nothing; write AWS's prefixes instead: `msk:*` → `kafka:*`, `efs:*` → `elasticfilesystem:*`, `emrserverless:*` → `emr-serverless:*`, `sesv2:*` → `ses:*`, `monitoring:*` → `cloudwatch:*`, `eventbridge:*` → `events:*`, `tagging:*` → `tag:*`, `bedrock-runtime:*` → `bedrock:*`, `apigatewayv2:*` → `apigateway:<method>`, `opensearch:*` → `es:ESHttp<Method>` or `aoss:APIAccessAll`, `execute-api:<method>` → `execute-api:Invoke`. Renamed operations take AWS's action: the SQS and SNS batch operations → the action they batch, `timestream:Query` → `timestream:Select`, Budgets → `budgets:ModifyBudget`/`ViewBudget`, `appsync:ExecuteGraphQL` → `appsync:GraphQL`, `lambda:GetLayerVersionByArn` → `lambda:GetLayerVersion`, and the S3 CORS, encryption, lifecycle, notification and public-access-block subresources → the names in `docs/reference/iam.md`; DynamoDB transactions and PartiQL, KMS `ReEncrypt` and CloudFront `CreateDistributionWithTags` need each action they require (#1793).
 
 ## [v0.135.0] - 2026-12-20
 

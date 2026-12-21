@@ -346,8 +346,8 @@ func (a *AuthController) decideS3DeleteEntries(reqCtx *RequestContext, req *AWSR
 				return fmt.Errorf("authz: read the tags of %s: %w", r.ARN, r.ReadErr)
 			}
 		}
-		action := serviceToAction(entryReq, entryReq.Service, entryReq.Operation)
-		err := a.decide(reqCtx, entryReq, action, resources, docs, boundary, deniedCode, now, haveClock)
+		actions := iamActions(entryReq, entryReq.Service, entryReq.Operation)
+		err := a.decide(reqCtx, entryReq, actions, resources, docs, boundary, deniedCode, now, haveClock)
 		var awsErr *AWSError
 		switch {
 		case err == nil:

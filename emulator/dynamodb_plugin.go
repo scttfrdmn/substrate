@@ -1261,39 +1261,7 @@ func (p *DynamoDBPlugin) transactGetItems(reqCtx *RequestContext, req *AWSReques
 // canceled and TransactionCanceledException is returned with CancellationReasons.
 // If all conditions pass, all mutations are applied atomically.
 func (p *DynamoDBPlugin) transactWriteItems(reqCtx *RequestContext, req *AWSRequest) (*AWSResponse, error) {
-	var input struct {
-		TransactItems []struct {
-			Put *struct {
-				TableName                 string                     `json:"TableName"`
-				Item                      map[string]*AttributeValue `json:"Item"`
-				ConditionExpression       string                     `json:"ConditionExpression"`
-				ExpressionAttributeNames  map[string]string          `json:"ExpressionAttributeNames"`
-				ExpressionAttributeValues map[string]*AttributeValue `json:"ExpressionAttributeValues"`
-			} `json:"Put"`
-			Update *struct {
-				TableName                 string                     `json:"TableName"`
-				Key                       map[string]*AttributeValue `json:"Key"`
-				UpdateExpression          string                     `json:"UpdateExpression"`
-				ConditionExpression       string                     `json:"ConditionExpression"`
-				ExpressionAttributeNames  map[string]string          `json:"ExpressionAttributeNames"`
-				ExpressionAttributeValues map[string]*AttributeValue `json:"ExpressionAttributeValues"`
-			} `json:"Update"`
-			Delete *struct {
-				TableName                 string                     `json:"TableName"`
-				Key                       map[string]*AttributeValue `json:"Key"`
-				ConditionExpression       string                     `json:"ConditionExpression"`
-				ExpressionAttributeNames  map[string]string          `json:"ExpressionAttributeNames"`
-				ExpressionAttributeValues map[string]*AttributeValue `json:"ExpressionAttributeValues"`
-			} `json:"Delete"`
-			ConditionCheck *struct {
-				TableName                 string                     `json:"TableName"`
-				Key                       map[string]*AttributeValue `json:"Key"`
-				ConditionExpression       string                     `json:"ConditionExpression"`
-				ExpressionAttributeNames  map[string]string          `json:"ExpressionAttributeNames"`
-				ExpressionAttributeValues map[string]*AttributeValue `json:"ExpressionAttributeValues"`
-			} `json:"ConditionCheck"`
-		} `json:"TransactItems"`
-	}
+	var input dynamoDBTransactWriteItemsInput
 	if err := json.Unmarshal(req.Body, &input); err != nil {
 		return nil, &AWSError{Code: "SerializationException", Message: err.Error(), HTTPStatus: http.StatusBadRequest}
 	}
@@ -1316,17 +1284,17 @@ func (p *DynamoDBPlugin) transactWriteItems(reqCtx *RequestContext, req *AWSRequ
 	var stripes []int
 	for i, ti := range input.TransactItems {
 		var op txOp
-		switch {
-		case ti.Put != nil:
+		switch ti.kind() {
+		case "Put":
 			op = txOp{kind: "Put", tableName: ti.Put.TableName, key: ti.Put.Item, putItem: ti.Put.Item,
 				cond: ti.Put.ConditionExpression, names: ti.Put.ExpressionAttributeNames, vals: ti.Put.ExpressionAttributeValues}
-		case ti.Update != nil:
+		case "Update":
 			op = txOp{kind: "Update", tableName: ti.Update.TableName, key: ti.Update.Key, update: ti.Update.UpdateExpression,
 				cond: ti.Update.ConditionExpression, names: ti.Update.ExpressionAttributeNames, vals: ti.Update.ExpressionAttributeValues}
-		case ti.Delete != nil:
+		case "Delete":
 			op = txOp{kind: "Delete", tableName: ti.Delete.TableName, key: ti.Delete.Key,
 				cond: ti.Delete.ConditionExpression, names: ti.Delete.ExpressionAttributeNames, vals: ti.Delete.ExpressionAttributeValues}
-		case ti.ConditionCheck != nil:
+		case "ConditionCheck":
 			op = txOp{kind: "ConditionCheck", tableName: ti.ConditionCheck.TableName, key: ti.ConditionCheck.Key,
 				cond: ti.ConditionCheck.ConditionExpression, names: ti.ConditionCheck.ExpressionAttributeNames, vals: ti.ConditionCheck.ExpressionAttributeValues}
 		default:
@@ -2947,11 +2915,7 @@ type ExecuteStatementOutput struct {
 
 // executeStatement handles ExecuteStatement (single PartiQL statement).
 func (p *DynamoDBPlugin) executeStatement(ctx *RequestContext, req *AWSRequest) (*AWSResponse, error) {
-	var input struct {
-		Statement  string            `json:"Statement"`
-		Parameters []*AttributeValue `json:"Parameters"`
-		NextToken  string            `json:"NextToken"`
-	}
+	var input dynamoDBExecuteStatementInput
 	if err := json.Unmarshal(req.Body, &input); err != nil {
 		return nil, &AWSError{Code: "SerializationException", Message: err.Error(), HTTPStatus: http.StatusBadRequest}
 	}
@@ -2968,12 +2932,7 @@ func (p *DynamoDBPlugin) executeStatement(ctx *RequestContext, req *AWSRequest) 
 
 // batchExecuteStatement handles BatchExecuteStatement (multiple PartiQL statements).
 func (p *DynamoDBPlugin) batchExecuteStatement(ctx *RequestContext, req *AWSRequest) (*AWSResponse, error) {
-	var input struct {
-		Statements []struct {
-			Statement  string            `json:"Statement"`
-			Parameters []*AttributeValue `json:"Parameters"`
-		} `json:"Statements"`
-	}
+	var input dynamoDBBatchExecuteStatementInput
 	if err := json.Unmarshal(req.Body, &input); err != nil {
 		return nil, &AWSError{Code: "SerializationException", Message: err.Error(), HTTPStatus: http.StatusBadRequest}
 	}

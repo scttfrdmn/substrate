@@ -245,19 +245,16 @@ func (p *EFSPlugin) deleteFileSystem(reqCtx *RequestContext, _ *AWSRequest, fsID
 // --- AccessPoint operations ---
 
 func (p *EFSPlugin) createAccessPoint(reqCtx *RequestContext, req *AWSRequest) (*AWSResponse, error) {
-	var input struct {
-		FileSystemID  string            `json:"FileSystemId"`
-		PosixUser     *EFSPosixUser     `json:"PosixUser"`
-		RootDirectory *EFSRootDirectory `json:"RootDirectory"`
-		Tags          []EFSTag          `json:"Tags"`
-	}
-	if len(req.Body) > 0 {
-		if err := json.Unmarshal(req.Body, &input); err != nil {
-			return nil, efsInvalidBody()
-		}
+	var input efsCreateAccessPointInput
+	if err := decodeEFSBody(req.Body, &input); err != nil {
+		return nil, efsInvalidBody()
 	}
 	if input.FileSystemID == "" {
 		return nil, efsBadRequest("FileSystemId is required")
+	}
+	fsID, err := p.resolveEFSFileSystem(context.Background(), reqCtx, input.FileSystemID)
+	if err != nil {
+		return nil, err
 	}
 
 	apID := generateEFSAccessPointID(reqCtx.IDs)
@@ -275,7 +272,7 @@ func (p *EFSPlugin) createAccessPoint(reqCtx *RequestContext, req *AWSRequest) (
 	ap := EFSAccessPoint{
 		AccessPointID:  apID,
 		AccessPointArn: arn,
-		FileSystemID:   input.FileSystemID,
+		FileSystemID:   fsID,
 		LifeCycleState: "available",
 		Name:           name,
 		PosixUser:      input.PosixUser,
@@ -371,24 +368,22 @@ func (p *EFSPlugin) deleteAccessPoint(reqCtx *RequestContext, _ *AWSRequest, apI
 // --- MountTarget operations ---
 
 func (p *EFSPlugin) createMountTarget(reqCtx *RequestContext, req *AWSRequest) (*AWSResponse, error) {
-	var input struct {
-		FileSystemID string `json:"FileSystemId"`
-		SubnetID     string `json:"SubnetId"`
-		IPAddress    string `json:"IpAddress"`
-	}
-	if len(req.Body) > 0 {
-		if err := json.Unmarshal(req.Body, &input); err != nil {
-			return nil, efsInvalidBody()
-		}
+	var input efsCreateMountTargetInput
+	if err := decodeEFSBody(req.Body, &input); err != nil {
+		return nil, efsInvalidBody()
 	}
 	if input.FileSystemID == "" {
 		return nil, efsBadRequest("FileSystemId is required")
+	}
+	fsID, err := p.resolveEFSFileSystem(context.Background(), reqCtx, input.FileSystemID)
+	if err != nil {
+		return nil, err
 	}
 
 	mtID := generateEFSMountTargetID(reqCtx.IDs)
 	mt := EFSMountTarget{
 		MountTargetID:  mtID,
-		FileSystemID:   input.FileSystemID,
+		FileSystemID:   fsID,
 		SubnetID:       input.SubnetID,
 		LifeCycleState: "available",
 		IPAddress:      input.IPAddress,
@@ -408,10 +403,10 @@ func (p *EFSPlugin) createMountTarget(reqCtx *RequestContext, req *AWSRequest) (
 	if err := updateStringIndex(goCtx, p.state, efsNamespace, "mounttarget_ids:"+reqCtx.AccountID+"/"+reqCtx.Region, mtID); err != nil {
 		return nil, fmt.Errorf("efs createMountTarget index: %w", err)
 	}
-	if err := updateStringIndex(goCtx, p.state, efsNamespace, "mounttarget_by_fs:"+reqCtx.AccountID+"/"+reqCtx.Region+"/"+input.FileSystemID, mtID); err != nil {
+	if err := updateStringIndex(goCtx, p.state, efsNamespace, "mounttarget_by_fs:"+reqCtx.AccountID+"/"+reqCtx.Region+"/"+fsID, mtID); err != nil {
 		return nil, fmt.Errorf("efs createMountTarget index: %w", err)
 	}
-	if err := p.incrementMountTargetCount(goCtx, reqCtx, input.FileSystemID); err != nil {
+	if err := p.incrementMountTargetCount(goCtx, reqCtx, fsID); err != nil {
 		return nil, err
 	}
 
@@ -427,6 +422,26 @@ func (p *EFSPlugin) describeMountTargets(reqCtx *RequestContext, req *AWSRequest
 		mtIDFilter = req.Params["MountTargetId"]
 	}
 	fsIDFilter := req.Params["FileSystemId"]
+
+	// An access point names its file system, whose mount targets are the ones listed
+	// (API_DescribeMountTargets, AccessPointId). A MountTargetId or FileSystemId in the same
+	// request is read first, in the order authorization reads them ([efsAuthzResourceARN]).
+	if mtIDFilter == "" && fsIDFilter == "" {
+		if apID := req.Params["AccessPointId"]; apID != "" {
+			data, err := p.state.Get(goCtx, efsNamespace, "accesspoint:"+reqCtx.AccountID+"/"+reqCtx.Region+"/"+apID)
+			if err != nil {
+				return nil, fmt.Errorf("efs describeMountTargets access point get: %w", err)
+			}
+			if data == nil {
+				return nil, &AWSError{Code: "AccessPointNotFound", Message: "Access point " + apID + " does not exist.", HTTPStatus: http.StatusNotFound}
+			}
+			var ap EFSAccessPoint
+			if err := json.Unmarshal(data, &ap); err != nil {
+				return nil, fmt.Errorf("efs describeMountTargets access point unmarshal: %w", err)
+			}
+			fsIDFilter = ap.FileSystemID
+		}
+	}
 
 	if mtIDFilter != "" {
 		data, err := p.state.Get(goCtx, efsNamespace, prefix+mtIDFilter)
@@ -666,6 +681,22 @@ func mergeEFSTagSlice(existing []EFSTag, add []EFSTag, removeKeys []string) []EF
 		out = append(out, EFSTag{Key: k, Value: v})
 	}
 	return out
+}
+
+// resolveEFSFileSystem returns the ID of the file system a create's FileSystemId names, read with
+// [efsFileSystemID], or FileSystemNotFound (404) when it names none in the caller's account and
+// region. The message is the plugin's own, the one its describe answers an absent file system with.
+func (p *EFSPlugin) resolveEFSFileSystem(goCtx context.Context, reqCtx *RequestContext, value string) (string, error) {
+	if id, local := efsFileSystemID(value, reqCtx.Region, reqCtx.AccountID); local {
+		raw, err := p.state.Get(goCtx, efsNamespace, "filesystem:"+reqCtx.AccountID+"/"+reqCtx.Region+"/"+id)
+		if err != nil {
+			return "", fmt.Errorf("efs resolve file system get: %w", err)
+		}
+		if raw != nil {
+			return id, nil
+		}
+	}
+	return "", &AWSError{Code: "FileSystemNotFound", Message: "File system " + value + " does not exist.", HTTPStatus: http.StatusNotFound}
 }
 
 // incrementMountTargetCount increments NumberOfMountTargets on a file system.

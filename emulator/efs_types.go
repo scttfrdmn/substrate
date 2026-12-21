@@ -1,6 +1,8 @@
 package emulator
 
 import (
+	"encoding/json"
+	"fmt"
 	"strings"
 	"time"
 )
@@ -141,6 +143,65 @@ type EFSPosixUser struct {
 type EFSRootDirectory struct {
 	// Path is the path on the EFS file system to use as the root directory.
 	Path string `json:"Path"`
+}
+
+// efsCreateAccessPointInput is the request of CreateAccessPoint. Its handler and authorization
+// ([efsAuthzResourceARN]) decode it alike, so the file system an access point is created on is
+// the one the request is authorized against.
+type efsCreateAccessPointInput struct {
+	FileSystemID  string            `json:"FileSystemId"`
+	PosixUser     *EFSPosixUser     `json:"PosixUser"`
+	RootDirectory *EFSRootDirectory `json:"RootDirectory"`
+	Tags          []EFSTag          `json:"Tags"`
+}
+
+// efsCreateMountTargetInput is the request of CreateMountTarget, decoded alike by its handler
+// and authorization, as [efsCreateAccessPointInput] is.
+type efsCreateMountTargetInput struct {
+	FileSystemID string `json:"FileSystemId"`
+	SubnetID     string `json:"SubnetId"`
+	IPAddress    string `json:"IpAddress"`
+}
+
+// decodeEFSBody decodes an EFS request body into v: an empty body leaves v at its zero value,
+// and one that is present must decode as JSON.
+func decodeEFSBody(body []byte, v any) error {
+	if len(body) == 0 {
+		return nil
+	}
+	if err := json.Unmarshal(body, v); err != nil {
+		return fmt.Errorf("decode EFS request body: %w", err)
+	}
+	return nil
+}
+
+// efsFileSystemID returns the file-system ID a FileSystemId member names, which the API accepts
+// as an ID or as the file system's ARN: the FileSystemId shape's pattern is
+// ^(arn:aws[-a-z]*:elasticfilesystem:[0-9a-z-:]+:file-system/fs-[0-9a-f]{8,40}|fs-[0-9a-f]{8,40})$.
+// An ARN resolves to its ID only when it is the ARN substrate gives a file system in region and
+// account; local is false for one naming another region or account, or not naming a file system,
+// because no file system the request can reach has it. AWS answers such a value FileSystemNotFound,
+// "Returned if the specified FileSystemId value doesn't exist in the requester's Amazon Web Services
+// account".
+//
+// The handlers and authorization ([efsAuthzResourceARN]) both read a create's file system with it,
+// so the file system a create is authorized against is the one it is created on.
+func efsFileSystemID(value, region, account string) (id string, local bool) {
+	rest, isARN := strings.CutPrefix(value, "arn:")
+	if !isARN {
+		return value, true
+	}
+	// {partition}:elasticfilesystem:{region}:{account}:file-system/{id}
+	parts := strings.SplitN(rest, ":", 5)
+	if len(parts) != 5 || parts[0] != "aws" || parts[1] != "elasticfilesystem" ||
+		parts[2] != region || parts[3] != account {
+		return "", false
+	}
+	id, ok := strings.CutPrefix(parts[4], "file-system/")
+	if !ok || id == "" || strings.Contains(id, "/") {
+		return "", false
+	}
+	return id, true
 }
 
 // parseEFSOperation maps an HTTP method and URL path to an EFS operation name

@@ -346,6 +346,22 @@ named as such so that a reader does not mistake them for published values. The
 reference publishes no error body for an expired scroll ID, so substrate's answer
 there has nothing to be measured against.
 
+## What a request is authorized as
+
+A request to a domain endpoint is authorized as the per-method action the Service
+Authorization Reference publishes for the data plane: `es:ESHttpGet`, `es:ESHttpHead`,
+`es:ESHttpPut`, `es:ESHttpPost`, `es:ESHttpDelete` or `es:ESHttpPatch`. A request to a
+Serverless collection endpoint is authorized as `aoss:APIAccessAll` ("The `aoss:APIAccessAll`
+permission allows data plane access"). The Host header decides which, because it is what
+chooses the store a request reaches (see [What a state key is scoped by](#what-a-state-key-is-scoped-by));
+the signing name does not, so a request to a base endpoint is a domain request whichever
+service it is signed for. A policy
+naming `opensearch:*` grants neither
+([#1793](https://github.com/scttfrdmn/substrate/issues/1793)). The resource is `*` rather than the
+domain or collection, so a statement must grant the action on `*` to match
+([#1795](https://github.com/scttfrdmn/substrate/issues/1795)); see
+[Which action a request is decided as](iam.md#which-action-a-request-is-decided-as).
+
 ## CloudFormation resource types
 
 | Type | Ref | Notes |

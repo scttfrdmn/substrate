@@ -176,12 +176,12 @@ func authzSessionPolicyEval(principal *Principal, evalReq EvaluationRequest, den
 // fail open for the identity policies, but a session policy is recorded on the credential itself,
 // so it still narrows the request, with the same condition context and the same secondary passes
 // as a fully resolved request. A session with no session policies is not enforced, as before.
-func (a *AuthController) sessionPolicyOnly(reqCtx *RequestContext, req *AWSRequest, action string,
+func (a *AuthController) sessionPolicyOnly(reqCtx *RequestContext, req *AWSRequest, actions []string,
 	resources []authzResource, now time.Time, haveClock bool) error {
 	if len(reqCtx.Principal.SessionPolicies) == 0 {
 		return nil
 	}
-	return a.decide(reqCtx, req, action, resources, authzAllowAllDocs, nil, accessDeniedCodeForRequest(req),
+	return a.decide(reqCtx, req, actions, resources, authzAllowAllDocs, nil, accessDeniedCodeForRequest(req),
 		now, haveClock)
 }
 
@@ -230,8 +230,11 @@ func (a *AuthController) CheckAccess(reqCtx *RequestContext, req *AWSRequest) er
 		return nil
 	}
 
-	action := serviceToAction(req, req.Service, req.Operation)
-	if authzNoPermissionsRequired[action] {
+	// Every action the request requires is decided; the first is the one a refusal that is
+	// not about any one action names. See iamActions.
+	actions := iamActions(req, req.Service, req.Operation)
+	action := actions[0]
+	if len(actions) == 1 && authzNoPermissionsRequired[action] {
 		return nil
 	}
 	resources := a.buildResourceARNs(reqCtx, req)
@@ -250,7 +253,7 @@ func (a *AuthController) CheckAccess(reqCtx *RequestContext, req *AWSRequest) er
 		// on a storage error would turn an infrastructure fault into a
 		// misleading AccessDeniedException.
 		a.logger.Warn("authz: failed to resolve principal", "principal", reqCtx.Principal.ARN, "err", err)
-		return a.sessionPolicyOnly(reqCtx, req, action, resources, now, haveClock)
+		return a.sessionPolicyOnly(reqCtx, req, actions, resources, now, haveClock)
 	}
 	if !exists && reqCtx.Principal.iamCredential && entity.Name != "" {
 		return authzVanishedPrincipal(reqCtx, action, accessDeniedCodeForRequest(req))
@@ -261,15 +264,15 @@ func (a *AuthController) CheckAccess(reqCtx *RequestContext, req *AWSRequest) er
 		// because this is the normal case for every caller that never touched IAM
 		// and warning on each would bury the signal it is meant to carry.
 		a.logger.Debug("authz: principal has no IAM entity, not enforced",
-			"principal", reqCtx.Principal.ARN, "action", action)
-		return a.sessionPolicyOnly(reqCtx, req, action, resources, now, haveClock)
+			"principal", reqCtx.Principal.ARN, "actions", actions)
+		return a.sessionPolicyOnly(reqCtx, req, actions, resources, now, haveClock)
 	}
 
 	docs, err := a.loadPoliciesForPrincipal(entity)
 	if err != nil {
 		// Fail open: if we cannot load policies we cannot block the caller.
 		a.logger.Warn("authz: failed to load policies", "principal", reqCtx.Principal.ARN, "err", err)
-		return a.sessionPolicyOnly(reqCtx, req, action, resources, now, haveClock)
+		return a.sessionPolicyOnly(reqCtx, req, actions, resources, now, haveClock)
 	}
 
 	// Both denial arms take their code from the same helper, so an identity-policy
@@ -285,7 +288,7 @@ func (a *AuthController) CheckAccess(reqCtx *RequestContext, req *AWSRequest) er
 		a.logger.Warn("authz: failed to load permission boundary", "principal", reqCtx.Principal.ARN, "err", err)
 	}
 
-	return a.decide(reqCtx, req, action, resources, docs, boundary, deniedCode, now, haveClock)
+	return a.decide(reqCtx, req, actions, resources, docs, boundary, deniedCode, now, haveClock)
 }
 
 // decide evaluates a request against the principal's identity policies (docs), its permissions
@@ -293,7 +296,7 @@ func (a *AuthController) CheckAccess(reqCtx *RequestContext, req *AWSRequest) er
 // secondary passes. CheckAccess calls it with what it loaded; [AuthController.sessionPolicyOnly]
 // calls it with an allow-all identity set, so the same contexts and passes apply when only the
 // session's own policies are known.
-func (a *AuthController) decide(reqCtx *RequestContext, req *AWSRequest, action string, resources []authzResource,
+func (a *AuthController) decide(reqCtx *RequestContext, req *AWSRequest, actions []string, resources []authzResource,
 	docs []PolicyDocument, boundary *PolicyDocument, deniedCode string, now time.Time, haveClock bool) error {
 	// An S3 tag set the handler would refuse as unreadable is refused here first, so no
 	// aws:RequestTag condition is evaluated against a set substrate could not read —
@@ -301,12 +304,20 @@ func (a *AuthController) decide(reqCtx *RequestContext, req *AWSRequest, action 
 	// by malforming the header. See [s3AuthzRequestTags].
 	if req.Service == "s3" {
 		if _, ok := s3AuthzRequestTags(req); !ok {
-			return s3AuthzUnreadableTagsError(reqCtx, action, deniedCode)
+			return s3AuthzUnreadableTagsError(reqCtx, actions[0], deniedCode)
 		}
 		// DeleteObjects is decided per entry, against each object, in place of the
 		// request-level decision on the bucket. See [AuthController.decideS3DeleteEntries].
 		if entries, ok := s3AuthzDeleteEntries(req); ok {
 			return a.decideS3DeleteEntries(reqCtx, req, entries, docs, boundary, deniedCode, now, haveClock)
+		}
+	}
+	// An EFS create names its file system in the body. One that does not decode is refused
+	// here for the same reason: its resource would be "*", which a Deny scoped to the file
+	// system does not match. See [efsAuthzCreateFileSystemID].
+	if req.Service == efsNamespace {
+		if _, ok := efsAuthzCreateFileSystemID(req); !ok {
+			return efsAuthzUnreadableBodyError(reqCtx, actions[0], deniedCode)
 		}
 	}
 
@@ -340,13 +351,6 @@ func (a *AuthController) decide(reqCtx *RequestContext, req *AWSRequest, action 
 	// The prefixes this service reports a resource's tags under, resolved once: it is a
 	// property of the service, not of any one resource.
 	tagPrefixes := authzResourceTagPrefixes(req.Service)
-
-	// Every action the request needs: the one serviceToAction named, and any S3 publishes
-	// alongside it (s3AlsoRequiredActions).
-	actions := []string{action}
-	if also, ok := s3AlsoRequiredActions[action]; ok && req.Service == "s3" {
-		actions = append(actions, also)
-	}
 
 	// Every resource the request names must be allowed. A request naming several —
 	// organizations:MoveAccount and ec2:RunInstances — is denied unless the caller's
@@ -395,41 +399,11 @@ func (a *AuthController) decide(reqCtx *RequestContext, req *AWSRequest, action 
 			}
 		}
 
-		for _, act := range actions {
-			result := Evaluate(docs, EvaluationRequest{
-				Principal:    reqCtx.Principal.ARN,
-				Action:       act,
-				Resource:     res.ARN,
-				Context:      condCtx,
-				MultiContext: multi,
-			})
-			if result.Decision != DecisionAllow {
-				return &AWSError{
-					Code: deniedCode,
-					Message: fmt.Sprintf("User: %s is not authorized to perform: %s on resource: %s",
-						reqCtx.Principal.ARN, act, res.ARN),
-					HTTPStatus: http.StatusForbidden,
-				}
-			}
-
-			if boundary != nil {
-				boundaryResult := Evaluate([]PolicyDocument{*boundary}, EvaluationRequest{
-					Principal:    reqCtx.Principal.ARN,
-					Action:       act,
-					Resource:     res.ARN,
-					Context:      condCtx,
-					MultiContext: requestMulti,
-				})
-				if boundaryResult.Decision != DecisionAllow {
-					return &AWSError{
-						Code: deniedCode,
-						Message: fmt.Sprintf("User: %s is not authorized to perform: %s (blocked by permission boundary)",
-							reqCtx.Principal.ARN, act),
-						HTTPStatus: http.StatusForbidden,
-					}
-				}
-			}
-			if err := authzSessionPolicyCheck(reqCtx.Principal, act, res.ARN, condCtx, multi, deniedCode); err != nil {
+		// An operation AWS authorizes as more than one action — a transaction's per-item
+		// actions, ReEncrypt's source and destination — is allowed only when every one is.
+		for _, action := range actions {
+			if err := a.decideAction(reqCtx, action, res.ARN, docs, boundary, condCtx, multi, requestMulti,
+				deniedCode); err != nil {
 				return err
 			}
 		}
@@ -451,6 +425,49 @@ func (a *AuthController) decide(reqCtx *RequestContext, req *AWSRequest, action 
 		return err
 	}
 	return a.checkELBTagOnCreate(reqCtx, req, docs, boundary, requestTags, deniedCode, now, haveClock)
+}
+
+// decideAction decides one action against one resource the request names: the principal's
+// identity policies (docs), its permissions boundary and its session policies, each with the
+// condition context condCtx. multi is the resource's multivalued context; the boundary is
+// evaluated with requestMulti, the request's alone.
+func (a *AuthController) decideAction(reqCtx *RequestContext, action, resource string, docs []PolicyDocument,
+	boundary *PolicyDocument, condCtx map[string]string, multi, requestMulti map[string][]string,
+	deniedCode string) error {
+	result := Evaluate(docs, EvaluationRequest{
+		Principal:    reqCtx.Principal.ARN,
+		Action:       action,
+		Resource:     resource,
+		Context:      condCtx,
+		MultiContext: multi,
+	})
+	if result.Decision != DecisionAllow {
+		return &AWSError{
+			Code: deniedCode,
+			Message: fmt.Sprintf("User: %s is not authorized to perform: %s on resource: %s",
+				reqCtx.Principal.ARN, action, resource),
+			HTTPStatus: http.StatusForbidden,
+		}
+	}
+
+	if boundary != nil {
+		boundaryResult := Evaluate([]PolicyDocument{*boundary}, EvaluationRequest{
+			Principal:    reqCtx.Principal.ARN,
+			Action:       action,
+			Resource:     resource,
+			Context:      condCtx,
+			MultiContext: requestMulti,
+		})
+		if boundaryResult.Decision != DecisionAllow {
+			return &AWSError{
+				Code: deniedCode,
+				Message: fmt.Sprintf("User: %s is not authorized to perform: %s (blocked by permission boundary)",
+					reqCtx.Principal.ARN, action),
+				HTTPStatus: http.StatusForbidden,
+			}
+		}
+	}
+	return authzSessionPolicyCheck(reqCtx.Principal, action, resource, condCtx, multi, deniedCode)
 }
 
 // checkEC2TagOnCreate runs the second authorization pass AWS performs on
@@ -946,172 +963,6 @@ var authzNoPermissionsRequired = map[string]bool{
 	"sts:GetSessionToken":   true,
 }
 
-// verbActionServices are the services whose IAM actions are HTTP verbs rather
-// than operation names.
-//
-// API Gateway v1 is the case that matters: its Service Authorization Reference
-// defines apigateway:GET/POST/PUT/PATCH/DELETE/HEAD/OPTIONS and no
-// apigateway:CreateRestApi, because permissions map to the HTTP method used
-// against a management resource. API Gateway v2 is a different service prefix
-// (apigatewayv2) and does use operation names, so it is deliberately absent.
-//
-// For these services the verb ParseAWSRequest started with is the correct action,
-// which is why authorization reads HTTPMethod rather than the resolved
-// Operation. See serviceToAction.
-var verbActionServices = map[string]bool{
-	"apigateway": true,
-}
-
-// operationActionOverrides maps a (service, operation) pair whose IAM action is
-// not its operation name to the action a policy must actually name.
-//
-// The IAM action is usually the operation name, but "usually" is not "always",
-// and a wrong action string denies a caller whose policy is correct. Every entry
-// is from the operation's own API reference or its Service Authorization
-// Reference:
-//
-//   - Lambda's Invoke requires lambda:InvokeFunction — the one rename in Lambda's
-//     otherwise identical mapping.
-//   - S3's list operations authorize against the bucket, not the listing:
-//     ListObjects/ListObjectsV2 and HeadBucket require s3:ListBucket ("You must
-//     have permission to perform the s3:ListBucket action"), ListBuckets requires
-//     s3:ListAllMyBuckets, and the versioned and multipart listings have their own
-//     bucket-scoped actions.
-//   - DeleteObjects is the batch form of DeleteObject. Its entries are decided one
-//     at a time against their own objects ([AuthController.decideS3DeleteEntries]);
-//     this entry is the request-level decision on the bucket for a body that names
-//     no object or does not parse, which deletes nothing.
-//
-// Keyed by "service:operation" so the lookup is one map access on the string
-// serviceToAction was going to build anyway.
-var operationActionOverrides = map[string]string{
-	"lambda:Invoke": "lambda:InvokeFunction",
-
-	"s3:ListObjects":          "s3:ListBucket",
-	"s3:ListObjectsV2":        "s3:ListBucket",
-	"s3:HeadBucket":           "s3:ListBucket",
-	"s3:ListBuckets":          "s3:ListAllMyBuckets",
-	"s3:ListObjectVersions":   "s3:ListBucketVersions",
-	"s3:ListMultipartUploads": "s3:ListBucketMultipartUploads",
-	"s3:DeleteObjects":        "s3:DeleteObject",
-	// "To use this operation, you must have the s3:PutBucketOwnershipControls
-	// permission" — API_DeleteBucketOwnershipControls; there is no
-	// s3:DeleteBucketOwnershipControls action (#1445).
-	"s3:DeleteBucketOwnershipControls": "s3:PutBucketOwnershipControls",
-	// Each from its operation's page: "you must have permission to perform the
-	// s3:PutAccelerateConfiguration action" (and s3:GetAccelerateConfiguration for the Get),
-	// "This action requires permissions for the s3:GetReplicationConfiguration action", and
-	// PutBucketReplication and DeleteBucketReplication both require
-	// s3:PutReplicationConfiguration. GetObjectLockConfiguration and
-	// PutObjectLockConfiguration authorize as s3:GetBucketObjectLockConfiguration and
-	// s3:PutBucketObjectLockConfiguration (Service Authorization Reference, Amazon S3).
-	"s3:GetBucketAccelerateConfiguration": "s3:GetAccelerateConfiguration",
-	"s3:PutBucketAccelerateConfiguration": "s3:PutAccelerateConfiguration",
-	"s3:GetBucketReplication":             "s3:GetReplicationConfiguration",
-	"s3:PutBucketReplication":             "s3:PutReplicationConfiguration",
-	"s3:DeleteBucketReplication":          "s3:PutReplicationConfiguration",
-	"s3:GetObjectLockConfiguration":       "s3:GetBucketObjectLockConfiguration",
-	"s3:PutObjectLockConfiguration":       "s3:PutBucketObjectLockConfiguration",
-
-	// The multipart operations, from the S3 User Guide's "Multipart upload API and
-	// permissions" table (mpuoverview.html#mpuAndPermissions): "You must be allowed to
-	// perform the s3:PutObject action on an object" to create a multipart upload, upload a
-	// part, upload a part by copy, and complete the upload, and "the
-	// s3:ListMultipartUploadParts action to list parts". None of s3:CreateMultipartUpload,
-	// s3:UploadPart, s3:UploadPartCopy, s3:CompleteMultipartUpload or s3:ListParts is an IAM
-	// action, so until #1489 a policy granting exactly s3:PutObject was denied a multipart
-	// upload. AbortMultipartUpload's action is its own name ("the s3:AbortMultipartUpload
-	// action"), and ListMultipartUploads is mapped above. UploadPartCopy also needs
-	// s3:GetObject on its source, which [AuthController.checkS3CopySource] evaluates.
-	"s3:CreateMultipartUpload":   "s3:PutObject",
-	"s3:UploadPart":              "s3:PutObject",
-	"s3:UploadPartCopy":          "s3:PutObject",
-	"s3:CompleteMultipartUpload": "s3:PutObject",
-	"s3:ListParts":               "s3:ListMultipartUploadParts",
-	// CopyObject is the same case outside multipart: "If the destination bucket is a general
-	// purpose bucket, you must have s3:PutObject permission to write the object copy to the
-	// destination bucket" (API_CopyObject). There is no s3:CopyObject action.
-	"s3:CopyObject": "s3:PutObject",
-	// The object reads that have no action of their own: "To use HEAD, you must have the
-	// s3:GetObject permission" (API_HeadObject), and the Service Authorization Reference
-	// authorizes SelectObjectContent as s3:GetObject.
-	"s3:HeadObject":          "s3:GetObject",
-	"s3:SelectObjectContent": "s3:GetObject",
-}
-
-// s3AlsoRequiredActions maps an S3 action to the second action the request needs on the
-// same resource. GetObjectAttributes is the operation that needs two: "If you pass a version
-// ID in your request, you need both the s3:GetObjectVersion and s3:GetObjectVersionAttributes
-// permissions. If you do not pass a version ID in your request, you need the s3:GetObject and
-// s3:GetObjectAttributes permissions" (API_GetObjectAttributes). [AuthController.decide]
-// evaluates both, so a Deny of either refuses the request.
-var s3AlsoRequiredActions = map[string]string{
-	"s3:GetObjectAttributes":        "s3:GetObject",
-	"s3:GetObjectVersionAttributes": "s3:GetObjectVersion",
-}
-
-// s3VersionActions maps an S3 object operation to the action it authorizes as when the
-// request names a version with versionId, which [serviceToAction] answers in place of the
-// operation's plain action (#1788). Each pair is from the S3 User Guide's "Required permissions for
-// Amazon S3 API operations": s3:DeleteObjectVersion is "Required if you want to remove a
-// specific version of an object by specifying versionId in the request", and the same
-// sentence is written for GetObject, GetObjectAcl, PutObjectAcl and the three tagging
-// operations. HeadObject is from API_HeadObject: "You need the relevant read object (or
-// version) permission for this operation." GetObjectAttributes names its version actions
-// on its own page (see s3AlsoRequiredActions), and the Service Authorization Reference
-// publishes s3:GetObjectVersionTorrent beside s3:GetObjectTorrent.
-//
-// Retention and legal hold have no version action, so a version-scoped request for either
-// authorizes as its plain action, which is why neither appears here.
-var s3VersionActions = map[string]string{
-	"s3:GetObject":           "s3:GetObjectVersion",
-	"s3:HeadObject":          "s3:GetObjectVersion",
-	"s3:GetObjectAttributes": "s3:GetObjectVersionAttributes",
-	"s3:GetObjectTorrent":    "s3:GetObjectVersionTorrent",
-	"s3:DeleteObject":        "s3:DeleteObjectVersion",
-	"s3:GetObjectAcl":        "s3:GetObjectVersionAcl",
-	"s3:PutObjectAcl":        "s3:PutObjectVersionAcl",
-	"s3:GetObjectTagging":    "s3:GetObjectVersionTagging",
-	"s3:PutObjectTagging":    "s3:PutObjectVersionTagging",
-	"s3:DeleteObjectTagging": "s3:DeleteObjectVersionTagging",
-}
-
-// serviceToAction maps a request to the IAM action a policy must allow,
-// e.g. ("s3", "PutObject") → "s3:PutObject".
-//
-// It is not simply service + ":" + operation. Two things break that identity, and
-// both produce a denial for a caller whose policy is right:
-//
-//   - a handful of operations authorize under a different action name
-//     (operationActionOverrides);
-//   - a few services authorize by HTTP verb instead of operation name
-//     (verbActionServices), so for those the resolved operation name must be
-//     ignored in favor of the verb;
-//   - an S3 object operation naming a version with versionId authorizes as its
-//     version action (s3VersionActions), so "Allow s3:DeleteObject, Deny
-//     s3:DeleteObjectVersion" refuses a permanent delete and allows a plain one.
-//
-// req carries the HTTP verb a verb-action service needs and the versionId an S3
-// request names; a nil req falls back to the operation name, which is what an
-// in-process caller that never set one has.
-func serviceToAction(req *AWSRequest, service, operation string) string {
-	if verbActionServices[service] {
-		if method := requestMethod(req); method != "" {
-			return service + ":" + method
-		}
-	}
-	action := service + ":" + operation
-	if service == "s3" && req != nil && req.Params["versionId"] != "" {
-		if versioned, ok := s3VersionActions[action]; ok {
-			return versioned
-		}
-	}
-	if override, ok := operationActionOverrides[action]; ok {
-		return override
-	}
-	return action
-}
-
 // authzResource is one resource a request names, paired with its own tags.
 //
 // The pairing is the point: the tags belong to the resource the ARN names, so a
@@ -1344,13 +1195,8 @@ func (a *AuthController) buildResourceARN(reqCtx *RequestContext, req *AWSReques
 			return "arn:aws:elasticache:" + region + ":" + acct + ":cluster:" + id
 		}
 		return "*"
-	case "elasticfilesystem":
-		// path-based REST: /2015-02-01/file-systems/{id}
-		pathParts := strings.SplitN(req.Path, "/", 5)
-		if len(pathParts) >= 4 && pathParts[3] != "" {
-			return "arn:aws:elasticfilesystem:" + region + ":" + acct + ":file-system/" + pathParts[3]
-		}
-		return "*"
+	case "efs":
+		return efsAuthzResourceARN(req, region, acct)
 	case "glue":
 		if name := req.Params["Name"]; name != "" {
 			return "arn:aws:glue:" + region + ":" + acct + ":database/" + name
