@@ -49,11 +49,11 @@ func TestUnemulatedService_ErrorEnvelopeFollowsTheRequest(t *testing.T) {
 		wantCT string
 	}{
 		{
-			name:    "EKS is REST-JSON",
+			name:    "Amazon MQ is REST-JSON",
 			method:  http.MethodPost,
-			path:    "/clusters",
-			headers: map[string]string{"Authorization": unemulatedAuth("eks"), "Content-Type": "application/json"},
-			body:    `{"name":"c1"}`,
+			path:    "/v1/brokers",
+			headers: map[string]string{"Authorization": unemulatedAuth("mq"), "Content-Type": "application/json"},
+			body:    `{"brokerName":"b1"}`,
 			want:    restJSON,
 			wantCT:  "application/json",
 		},
@@ -112,9 +112,9 @@ func TestUnemulatedService_ErrorEnvelopeFollowsTheRequest(t *testing.T) {
 			// Query operation.
 			name:    "a JSON body under a form Content-Type is REST-JSON",
 			method:  http.MethodPost,
-			path:    "/clusters",
-			headers: map[string]string{"Authorization": unemulatedAuth("eks"), "Content-Type": "application/x-www-form-urlencoded"},
-			body:    `{"name":"c1"}`,
+			path:    "/v1/brokers",
+			headers: map[string]string{"Authorization": unemulatedAuth("mq"), "Content-Type": "application/x-www-form-urlencoded"},
+			body:    `{"brokerName":"b1"}`,
 			want:    restJSON,
 			wantCT:  "application/json",
 		},
@@ -203,7 +203,7 @@ func TestUnemulatedService_ProtocolClassification(t *testing.T) {
 	}{
 		{"a form Content-Type alone is not Query", "sdb", "/", form, emulator.ErrProtoRESTJSONForTest},
 		{"unemulated Action in the query string", "sdb", "/?Action=ListDomains", nil, emulator.ErrProtoQueryXMLForTest},
-		{"unemulated REST", "eks", "/clusters", map[string]string{"Content-Type": "application/json"}, emulator.ErrProtoRESTJSONForTest},
+		{"unemulated REST", "mq", "/v1/brokers", map[string]string{"Content-Type": "application/json"}, emulator.ErrProtoRESTJSONForTest},
 		{"unemulated JSON RPC", "comprehend", "/", map[string]string{"X-Amz-Target": "Comprehend_20171127.X"}, emulator.ErrProtoJSONRPCForTest},
 		{"unemulated CBOR", "textract", "/service/Textract/operation/X", map[string]string{"Smithy-Protocol": "rpc-v2-cbor"}, emulator.ErrProtoRPCV2CBORForTest},
 		{"registered REST-JSON keeps its protocol on a form", "lambda", "/", form, emulator.ErrProtoRESTJSONForTest},
@@ -215,7 +215,7 @@ func TestUnemulatedService_ProtocolClassification(t *testing.T) {
 		})
 	}
 	t.Run("nil request is the Content-Type-free answer", func(t *testing.T) {
-		assert.Equal(t, emulator.ErrProtoRESTJSONForTest, emulator.ErrorProtocolForRequestForTest("eks", nil))
+		assert.Equal(t, emulator.ErrProtoRESTJSONForTest, emulator.ErrorProtocolForRequestForTest("mq", nil))
 	})
 }
 
@@ -228,7 +228,7 @@ func TestUnemulatedService_AccessDeniedFollowsTheEnvelope(t *testing.T) {
 		req  *emulator.AWSRequest
 		want string
 	}{
-		{"REST-JSON", &emulator.AWSRequest{Service: "eks"}, "AccessDeniedException"},
+		{"REST-JSON", &emulator.AWSRequest{Service: "mq"}, "AccessDeniedException"},
 		{"CBOR", &emulator.AWSRequest{Service: "textract", Protocol: emulator.WireRPCV2CBOR}, "AccessDeniedException"},
 		{"JSON RPC", &emulator.AWSRequest{Service: "comprehend", Protocol: emulator.WireJSONRPC}, "AccessDeniedException"},
 		{"Query", &emulator.AWSRequest{Service: "sdb", Params: map[string]string{"Action": "ListDomains"}}, "AccessDenied"},

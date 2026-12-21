@@ -137,6 +137,13 @@ var cfnUpdateUnmodelled = map[string]string{
 		"substrate does not route",
 	"AWS::MSK::Cluster": "MSK updates this property in place through its Update* cluster " +
 		"operations, which substrate does not route",
+	// EKS routes its Update* operations, but a stack update does not reach them yet (#1780).
+	"AWS::EKS::Cluster":                eksCFNUpdateUnmodelled,
+	"AWS::EKS::Nodegroup":              eksCFNUpdateUnmodelled,
+	"AWS::EKS::FargateProfile":         eksCFNUpdateUnmodelled,
+	"AWS::EKS::Addon":                  eksCFNUpdateUnmodelled,
+	"AWS::EKS::AccessEntry":            eksCFNUpdateUnmodelled,
+	"AWS::EKS::IdentityProviderConfig": eksCFNUpdateUnmodelled,
 }
 
 // cfnCreateOnlyProperties are properties a resource page says an update cannot change at all —

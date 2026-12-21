@@ -17,7 +17,7 @@ import (
 // #499 offered four paths and left the decision to be recorded. What ships is (1) + (2):
 // refuse a *malformed* ARN, and log a warning for a well-formed one that resolves nowhere.
 //
-// Existence is deliberately not required. Substrate bundles 52 of roughly 1,200 AWS managed
+// Existence is deliberately not required. Substrate bundles 55 of roughly 1,200 AWS managed
 // policies, so refusing an unresolvable ARN would refuse every attach of the other ~1,150: a
 // consumer attaching AmazonAthenaFullAccess would get a hard failure where AWS succeeds. That
 // trades a confusing success for a wrong failure, and the wrong failure is worse — it breaks
@@ -45,7 +45,7 @@ import (
 //
 // Requiring the *attachment* to exist is not in tension with #499's refusal to require the
 // *policy* to exist. Substrate holds every attachment it was told about, in full, so absence
-// is a fact it can report; policy existence is a fact it cannot, bundling 52 of ~1,200.
+// is a fact it can report; policy existence is a fact it cannot, bundling 55 of ~1,200.
 
 // iamPolicyARNPattern is the shape a policy ARN must have.
 //
@@ -93,7 +93,7 @@ func iamPolicyARNIsAWSManaged(arn string) bool {
 // bundled catalog nor state.
 //
 // The attach still succeeds. The log is what makes the gap visible without breaking the
-// consumer: an AWS managed ARN substrate does not bundle is the expected case (52 of ~1,200),
+// consumer: an AWS managed ARN substrate does not bundle is the expected case (55 of ~1,200),
 // while a customer-managed ARN that resolves nowhere means no CreatePolicy call ever made it,
 // which is more likely to be a real mistake — so the two get different messages.
 //
@@ -127,7 +127,7 @@ func (p *IAMPlugin) iamWarnUnresolvedPolicyARN(goCtx context.Context, operation,
 // unresolvable *boundary* caps nothing: AuthController.loadPermissionBoundary returns nil when the
 // ARN loads nowhere (authz.go), and a nil boundary is indistinguishable from no boundary at all —
 // so the principal keeps every permission its attached policies grant, where AWS would have
-// clamped them. The set succeeds regardless, for #499's reason (substrate bundles 52 of roughly
+// clamped them. The set succeeds regardless, for #499's reason (substrate bundles 55 of roughly
 // 1,200 managed policies, so refusing would break the common case), but a consumer testing that a
 // boundary *restricts* something needs to know its boundary is inert.
 func (p *IAMPlugin) iamWarnUnresolvedBoundaryARN(goCtx context.Context, operation, arn string) {

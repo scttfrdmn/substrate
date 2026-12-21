@@ -129,7 +129,19 @@ var cfnRecreationProperties = map[string]map[string]string{
 	"AWS::Transfer::Server": {"Domain": "Always"},
 	"AWS::FSx::FileSystem": {"BackupId": "Always", "FileSystemType": "Always", "KmsKeyId": "Always",
 		"SecurityGroupIds": "Always", "SubnetIds": "Always"},
-	"AWS::MSK::Cluster":        {"ClusterName": "Always"},
+	"AWS::MSK::Cluster": {"ClusterName": "Always"},
+	// EKS (#1716), each from its own page's "Update requires" lines.
+	"AWS::EKS::Cluster": {"BootstrapSelfManagedAddons": "Always", "EncryptionConfig": "Always", "Name": "Always",
+		"OutpostConfig": "Always", "RoleArn": "Always"},
+	"AWS::EKS::Nodegroup": {"AmiType": "Always", "CapacityType": "Always", "ClusterName": "Always",
+		"DiskSize": "Always", "InstanceTypes": "Always", "NodeRole": "Always", "NodegroupName": "Always",
+		"RemoteAccess": "Always", "Subnets": "Always"},
+	"AWS::EKS::FargateProfile": {"ClusterName": "Always", "FargateProfileName": "Always",
+		"PodExecutionRoleArn": "Always", "Selectors": "Always", "Subnets": "Always"},
+	"AWS::EKS::Addon":       {"AddonName": "Always", "ClusterName": "Always", "NamespaceConfig": "Always"},
+	"AWS::EKS::AccessEntry": {"ClusterName": "Always", "PrincipalArn": "Always", "Type": "Always"},
+	"AWS::EKS::IdentityProviderConfig": {"ClusterName": "Always", "IdentityProviderConfigName": "Always",
+		"Oidc": "Always", "Type": "Always"},
 	"AWS::EC2::LaunchTemplate": {"LaunchTemplateName": "Always"},
 	// EventSourceName is listed No interruption, but UpdateEventBus carries no such member, so a
 	// change cannot be applied in place and is a replacement here.

@@ -102,7 +102,7 @@ INTERNAL="scripts/wire-bookkeeping-internal.txt"
 #
 # Recording a published member in the baseline files it as a defect owed a
 # deletion, and deleting it would drop a member AWS does publish — so the entry is
-# worse than useless, it points at the wrong fix. Twenty-six are excluded:
+# worse than useless, it points at the wrong fix. Thirty-two are excluded:
 #
 #   - batch_list_jobs.go batchJobSummary.CreatedAt — Batch's JobSummary publishes
 #     `"createdAt": number` in ListJobs' own Response Syntax, and that struct is
@@ -163,6 +163,11 @@ INTERNAL="scripts/wire-bookkeeping-internal.txt"
 #     and each rule operation's own Response Syntax publishes the subset its wire
 #     struct carries. The records' AccountID and Region stay in the baseline and
 #     are discharged by the projected file.
+#   - eks_wire.go eksClusterOut, eksNodegroupOut, eksFargateProfileOut,
+#     eksAddonOut, eksAccessEntryOut and eksUpdateOut, CreatedAt — the Cluster,
+#     Nodegroup, FargateProfile, Addon, AccessEntry and Update shapes each publish
+#     `createdAt` (botocore eks service-2.json), and these are the projections that
+#     discharge EKS's records (#1716), the ecs_wire.go case again.
 #
 # Three of the twenty-six are declared `time.Time` on the record while the name is
 # published: ACM's, Redshift Data's and Firehose's. A record's type does not reach the
@@ -237,6 +242,12 @@ extract() {
       published["emulator/ecr_wire.go\tecrUpdatePullThroughCacheRuleOut\tUpdatedAt"] = 1
       published["emulator/ecr_wire.go\tecrRepositoryCreationTemplateOut\tCreatedAt"] = 1
       published["emulator/ecr_wire.go\tecrRepositoryCreationTemplateOut\tUpdatedAt"] = 1
+      published["emulator/eks_wire.go\teksAccessEntryOut\tCreatedAt"] = 1
+      published["emulator/eks_wire.go\teksAddonOut\tCreatedAt"] = 1
+      published["emulator/eks_wire.go\teksClusterOut\tCreatedAt"] = 1
+      published["emulator/eks_wire.go\teksFargateProfileOut\tCreatedAt"] = 1
+      published["emulator/eks_wire.go\teksNodegroupOut\tCreatedAt"] = 1
+      published["emulator/eks_wire.go\teksUpdateOut\tCreatedAt"] = 1
     }
     FILENAME ~ /_test\.go$/ { next }
     $1 == "type" && $3 == "struct" { t = $2; next }

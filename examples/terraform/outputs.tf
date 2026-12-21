@@ -25,3 +25,7 @@ output "table_name" {
 output "function_arn" {
   value = aws_lambda_function.handler.arn
 }
+
+output "eks_endpoint" {
+  value = aws_eks_cluster.main.endpoint
+}

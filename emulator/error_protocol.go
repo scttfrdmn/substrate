@@ -216,6 +216,7 @@ var serviceErrorProtocols = map[string]awsErrorProtocol{
 	"batch":           errProtoRESTJSON,
 	"bedrock-runtime": errProtoRESTJSON,
 	"efs":             errProtoRESTJSON,
+	"eks":             errProtoRESTJSON,
 	"emrserverless":   errProtoRESTJSON,
 	"execute-api":     errProtoRESTJSON,
 	"fis":             errProtoRESTJSON,

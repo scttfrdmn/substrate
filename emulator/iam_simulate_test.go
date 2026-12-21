@@ -972,7 +972,7 @@ func TestSimulatePrincipalPolicy_AdministratorAccessNamesItself(t *testing.T) {
 // TestSimulatePrincipalPolicy_UnbundledManagedPolicyContributesNothing covers the
 // catalog gap honestly.
 //
-// Substrate bundles 52 of the ~1,200 AWS managed policies, so an attachment naming an
+// Substrate bundles 55 of the ~1,200 AWS managed policies, so an attachment naming an
 // unbundled one has an unknown document. It must contribute no statements rather than a
 // guess, and it must not fail the simulation: an attach of an unbundled-but-real ARN
 // succeeds, so a simulation of the resulting user has to answer something.

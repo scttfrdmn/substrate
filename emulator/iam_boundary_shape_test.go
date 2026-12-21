@@ -214,7 +214,7 @@ func TestIAMBoundary_AnAbsentMemberIsValidationError(t *testing.T) {
 // reinstated.
 //
 // AWS says a boundary may be "an AWS managed policy or a customer managed policy". Substrate
-// bundles 52 of roughly 1,200 managed policies, so refusing an ARN it cannot resolve would fail
+// bundles 55 of roughly 1,200 managed policies, so refusing an ARN it cannot resolve would fail
 // the ~1,148 calls that succeed against AWS. Neither operation's page states what a nonexistent
 // boundary policy produces, so a NoSuchEntity refusal would be substrate's inference presented as
 // AWS's behavior.
@@ -381,7 +381,7 @@ func TestIAMAttachmentCount_GetPolicyAgreesWithListPolicies(t *testing.T) {
 
 			single := iamFormRaw(t, srv, "GetPolicy", map[string]string{"PolicyArn": arn})
 			// Scope=Local is the created policy alone, so the listing has exactly one member
-			// and its count is unambiguous — under Scope=All the 52 bundled policies would
+			// and its count is unambiguous — under Scope=All the 55 bundled policies would
 			// each report one too.
 			listing := iamFormRaw(t, srv, "ListPolicies", map[string]string{"Scope": "Local"})
 			require.Contains(t, listing, "<PolicyName>deployer</PolicyName>",

@@ -78,6 +78,12 @@ func TestParseAWSRequest_ResolvesRESTOperationNames(t *testing.T) {
 			"/schedules/nightly", "CreateSchedule"},
 		{"emrserverless CreateApplication", "POST", "emr-serverless.us-east-1.amazonaws.com",
 			"/applications", "CreateApplication"},
+		{"eks CreateCluster", "POST", "eks.us-east-1.amazonaws.com",
+			"/clusters", "CreateCluster"},
+		// An access entry's principal ARN is path segments of its own once unescaped (#1716).
+		{"eks AssociateAccessPolicy", "POST", "eks.us-east-1.amazonaws.com",
+			"/clusters/c/access-entries/arn%3Aaws%3Aiam%3A%3A123456789012%3Arole%2Fops/access-policies",
+			"AssociateAccessPolicy"},
 		{"bedrock-runtime InvokeModel", "POST", "bedrock-runtime.us-east-1.amazonaws.com",
 			"/model/anthropic.claude-v2/invoke", "InvokeModel"},
 		// S3 is the precedent (#480) and must keep working.

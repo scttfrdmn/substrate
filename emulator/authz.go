@@ -853,7 +853,7 @@ func (a *AuthController) loadAuthzStringList(goCtx context.Context, key string) 
 // a bundled and a customer-managed policy behave alike.
 //
 // An ARN that resolves to neither is reported as not found rather than as an
-// error: substrate bundles 52 of the ~1,200 AWS managed policies, so an attachment
+// error: substrate bundles 55 of the ~1,200 AWS managed policies, so an attachment
 // naming an unbundled one is expected and must not fail the whole load.
 func (a *AuthController) resolveManagedPolicyDoc(goCtx context.Context, arn string) (PolicyDocument, bool) {
 	if mp, ok := GetManagedPolicy(arn); ok {

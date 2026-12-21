@@ -376,6 +376,14 @@ var cfnResourceDeleters = map[string]cfnDeleteRequestFunc{
 			Headers: map[string]string{}, Params: map[string]string{}}
 	},
 	"AWS::MSK::Cluster": pathDeleter("msk", "/v1/clusters/"),
+	// EKS (#1716). A cluster with node groups or Fargate profiles refuses its delete, which the
+	// reverse dependency order keeps from happening: the children are deleted first.
+	"AWS::EKS::Cluster":                pathDeleter("eks", "/clusters/"),
+	"AWS::EKS::Nodegroup":              cfnEKSChildDeleter("node-groups"),
+	"AWS::EKS::FargateProfile":         cfnEKSChildDeleter("fargate-profiles"),
+	"AWS::EKS::Addon":                  cfnEKSAddonDeleter,
+	"AWS::EKS::AccessEntry":            cfnEKSAccessEntryDeleter,
+	"AWS::EKS::IdentityProviderConfig": cfnEKSIdentityProviderConfigDeleter,
 
 	// --- Application integration ---------------------------------------------
 	"AWS::StepFunctions::StateMachine": jsonBodyDeleter("states", "DeleteStateMachine",

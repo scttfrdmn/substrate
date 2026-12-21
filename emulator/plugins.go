@@ -233,6 +233,7 @@ func RegisterDefaultPlugins(
 		{&ServiceQuotasPlugin{}, "servicequotas", nil},
 		{&AppSyncPlugin{}, "appsync", nil},
 		{&MSKPlugin{}, "msk", nil},
+		{&EKSPlugin{}, "eks", registryOpt},
 		{&FSxPlugin{}, "fsx", nil},
 		{&BatchPlugin{}, "batch", nil},
 		{&SageMakerPlugin{}, "sagemaker", nil},

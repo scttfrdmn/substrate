@@ -1248,6 +1248,14 @@ var typePriority = map[string]int{
 	"AWS::ECS::CapacityProvider": 3,
 	"AWS::ECS::TaskDefinition":   3,
 	"AWS::ECS::Service":          5,
+	// EKS (#1716): a cluster follows its role, subnets and security groups; everything else
+	// follows the cluster.
+	"AWS::EKS::Cluster":                4,
+	"AWS::EKS::Nodegroup":              5,
+	"AWS::EKS::FargateProfile":         5,
+	"AWS::EKS::Addon":                  5,
+	"AWS::EKS::AccessEntry":            5,
+	"AWS::EKS::IdentityProviderConfig": 5,
 	// v0.22.0 — Cognito.
 	"AWS::Cognito::UserPool":                   2,
 	"AWS::Cognito::IdentityPool":               2,

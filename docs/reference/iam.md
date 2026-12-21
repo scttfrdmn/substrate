@@ -710,7 +710,7 @@ Substrate pages one combined, ordered key space — keys composed as `user/<name
 `group/<name>`, `role/<name>` and `policy/<arn>` — so a `Marker` is unambiguous across the
 populations: a per-list cursor would skip or repeat an entity at every page boundary. Each of the
 four list elements is emitted whether or not the page holds a member of it, so a consumer decodes
-one shape rather than branching. With 52 bundled managed policies against a default `MaxItems` of
+one shape rather than branching. With 55 bundled managed policies against a default `MaxItems` of
 100, **truncation is on the default path** for any account of moderate size — a caller that
 ignores `IsTruncated` here sees a partial account, not an edge case.
 
@@ -1112,7 +1112,7 @@ and tags* page:
   `2012-10-17`… If you don't include the `Version` element and set it to an appropriate
   version date, variables like `${aws:username}` are treated as literal strings in the
   policy." A document with an older `Version`, or none, is read exactly as it was before this
-  release. All 52 bundled AWS managed policies declare `2012-10-17`, so nothing bundled
+  release. All 55 bundled AWS managed policies declare `2012-10-17`, so nothing bundled
   changed meaning by accident.
 - **Key names are case-insensitive**, so `${aws:userName}` and `${AWS:USERNAME}` resolve the
   same key a producer wrote as `aws:username`.
@@ -1438,7 +1438,7 @@ against an IAM action.
 
 ## AWS managed policies are a seeded catalog
 
-Substrate bundles **52** AWS managed policies, not the ~1,200 AWS publishes. Each carries
+Substrate bundles **55** AWS managed policies, not the ~1,200 AWS publishes. Each carries
 its real ARN, policy ID, path and default version, and a policy document copied verbatim
 from its page in the [AWS managed policy
 reference](https://docs.aws.amazon.com/aws-managed-policy/latest/reference/). `GetPolicy`
@@ -1449,7 +1449,7 @@ The catalog covers two populations:
 | Population | Examples |
 |---|---|
 | Human-operator policies (47) | `AdministratorAccess`, `PowerUserAccess`, `ReadOnlyAccess`, and per-service `…FullAccess` / `…ReadOnlyAccess` pairs |
-| Service-role policies (5) | `AmazonSSMManagedInstanceCore`, `AmazonEC2ContainerRegistryReadOnly`, `service-role/AmazonECSTaskExecutionRolePolicy`, `service-role/AWSLambdaBasicExecutionRole`, `service-role/AWSLambdaVPCAccessExecutionRole` |
+| Service-role policies (8) | `AmazonSSMManagedInstanceCore`, `AmazonEC2ContainerRegistryReadOnly`, `service-role/AmazonECSTaskExecutionRolePolicy`, `service-role/AWSLambdaBasicExecutionRole`, `service-role/AWSLambdaVPCAccessExecutionRole`, and the EKS roles' `AmazonEKS_CNI_Policy`, `AmazonEKSVPCResourceController` and `AmazonEKSFargatePodExecutionRolePolicy` |
 
 The distinction matters because they are attached by different callers. A human-operator
 policy is attached to a user or group; a service-role policy is what an **instance profile
@@ -1463,7 +1463,7 @@ AWSLambdaBasicExecutionRole`, matching AWS. The full ARN includes the path compo
 
 ### Finding a policy: `ListPolicies` scope
 
-`Scope=AWS` means substrate's **52-policy catalog**, not the ~1,200 AWS publishes.
+`Scope=AWS` means substrate's **55-policy catalog**, not the ~1,200 AWS publishes.
 `Scope=Local` is the policies created through `CreatePolicy`; `All`, the default, is both.
 `PathPrefix` matches against the `Path` field and must begin *and* end with a slash, as
 IAM requires — `/service-role` is refused, `/service-role/` returns the three policies AWS
@@ -1543,7 +1543,7 @@ so both refusals come from the API model.
 published, and which is not in tension with the attach side's refusal to require the policy to
 exist. The two are about different facts. Substrate holds every attachment it was told about, in
 full, so an absent attachment is a fact it can report exactly; policy *existence* is a fact it
-cannot report, bundling 52 of roughly 1,200 managed policies — which is why the attach warns
+cannot report, bundling 55 of roughly 1,200 managed policies — which is why the attach warns
 instead of refusing. A detach therefore requires the attachment, never the policy.
 
 ### Policy documents and versions

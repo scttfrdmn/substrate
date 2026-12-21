@@ -168,7 +168,7 @@ func TestIAM_PermissionsBoundaryUsageCount_OnEveryPolicyShape(t *testing.T) {
 
 	single := iamFormRaw(t, srv, "GetPolicy", map[string]string{"PolicyArn": arn})
 	// Scope=Local is the created policy alone, so the listing has exactly one member and its
-	// count is unambiguous — under Scope=All the 52 bundled policies would each report one too.
+	// count is unambiguous — under Scope=All the 55 bundled policies would each report one too.
 	listing := iamFormRaw(t, srv, "ListPolicies", map[string]string{"Scope": "Local"})
 	require.Contains(t, listing, "<PolicyName>boundary</PolicyName>", "policy missing from listing")
 

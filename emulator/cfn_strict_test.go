@@ -72,11 +72,11 @@ func TestCFNStrict_RequestLevelRefusals(t *testing.T) {
 		},
 		{
 			name: "a type substrate does not emulate is refused in strict mode",
-			tmpl: `{"Resources":{"Cluster":{"Type":"AWS::EKS::Cluster","Properties":{"RoleArn":"arn:aws:iam::123456789012:role/eks"}},` +
+			tmpl: `{"Resources":{"Broker":{"Type":"AWS::AmazonMQ::Broker","Properties":{"BrokerName":"b"}},` +
 				`"Hook":{"Type":"Custom::Hook","Properties":{"ServiceToken":"arn:aws:lambda:us-east-1:123456789012:function:f"}},` +
 				`"Raw":{"Type":"AWS::CloudFormation::CustomResource","Properties":{"ServiceToken":"arn:aws:sns:us-east-1:123456789012:t"}}}}`,
-			want: "Template declares resource types substrate does not emulate: [AWS::CloudFormation::CustomResource (Raw); " +
-				"AWS::EKS::Cluster (Cluster); Custom::Hook (Hook)]. Substrate refuses them rather than report a stub that " +
+			want: "Template declares resource types substrate does not emulate: [AWS::AmazonMQ::Broker (Broker); " +
+				"AWS::CloudFormation::CustomResource (Raw); Custom::Hook (Hook)]. Substrate refuses them rather than report a stub that " +
 				"creates nothing as CREATE_COMPLETE. To deploy them as stubs, turn strict mode off: cloudformation.lenient: " +
 				"true (SUBSTRATE_CLOUDFORMATION_LENIENT=true) on the server, WithLenientCloudFormation() on StartTestServer, " +
 				"WithDeployerLenient(true) on NewStackDeployer, or WithClientLenientCloudFormation() on NewClient; see " +

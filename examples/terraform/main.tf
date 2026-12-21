@@ -401,3 +401,181 @@ resource "aws_instance" "app" {
 
   tags = merge(local.tags, { Name = "${var.name}-app" })
 }
+
+# --- Kubernetes (#1716) -------------------------------------------------------
+# An EKS cluster with a managed node group, a Fargate profile, an add-on and an access
+# entry. Substrate records each and reports its status; no control plane runs behind the
+# endpoint and no node starts (docs/reference/eks.md).
+
+resource "aws_subnet" "second" {
+  vpc_id            = aws_vpc.main.id
+  cidr_block        = "10.42.2.0/24"
+  availability_zone = "${var.region}b"
+  tags              = merge(local.tags, { Name = "${var.name}-subnet-b" })
+}
+
+data "aws_iam_policy_document" "assume_eks" {
+  statement {
+    actions = ["sts:AssumeRole", "sts:TagSession"]
+    principals {
+      type        = "Service"
+      identifiers = ["eks.amazonaws.com"]
+    }
+  }
+}
+
+data "aws_iam_policy_document" "assume_ec2" {
+  statement {
+    actions = ["sts:AssumeRole"]
+    principals {
+      type        = "Service"
+      identifiers = ["ec2.amazonaws.com"]
+    }
+  }
+}
+
+data "aws_iam_policy_document" "assume_fargate_pods" {
+  statement {
+    actions = ["sts:AssumeRole"]
+    principals {
+      type        = "Service"
+      identifiers = ["eks-fargate-pods.amazonaws.com"]
+    }
+  }
+}
+
+resource "aws_iam_role" "eks_cluster" {
+  name               = "${var.name}-eks-cluster"
+  assume_role_policy = data.aws_iam_policy_document.assume_eks.json
+  tags               = local.tags
+}
+
+resource "aws_iam_role_policy_attachment" "eks_cluster" {
+  role       = aws_iam_role.eks_cluster.name
+  policy_arn = "arn:aws:iam::aws:policy/AmazonEKSClusterPolicy"
+}
+
+resource "aws_iam_role" "eks_node" {
+  name               = "${var.name}-eks-node"
+  assume_role_policy = data.aws_iam_policy_document.assume_ec2.json
+  tags               = local.tags
+}
+
+resource "aws_iam_role_policy_attachment" "eks_node_worker" {
+  role       = aws_iam_role.eks_node.name
+  policy_arn = "arn:aws:iam::aws:policy/AmazonEKSWorkerNodePolicy"
+}
+
+resource "aws_iam_role_policy_attachment" "eks_node_cni" {
+  role       = aws_iam_role.eks_node.name
+  policy_arn = "arn:aws:iam::aws:policy/AmazonEKS_CNI_Policy"
+}
+
+resource "aws_iam_role_policy_attachment" "eks_node_ecr" {
+  role       = aws_iam_role.eks_node.name
+  policy_arn = "arn:aws:iam::aws:policy/AmazonEC2ContainerRegistryReadOnly"
+}
+
+resource "aws_iam_role" "eks_pods" {
+  name               = "${var.name}-eks-pods"
+  assume_role_policy = data.aws_iam_policy_document.assume_fargate_pods.json
+  tags               = local.tags
+}
+
+resource "aws_iam_role_policy_attachment" "eks_pods" {
+  role       = aws_iam_role.eks_pods.name
+  policy_arn = "arn:aws:iam::aws:policy/AmazonEKSFargatePodExecutionRolePolicy"
+}
+
+resource "aws_eks_cluster" "main" {
+  name     = "${var.name}-eks"
+  role_arn = aws_iam_role.eks_cluster.arn
+
+  access_config {
+    authentication_mode                         = "API"
+    bootstrap_cluster_creator_admin_permissions = true
+  }
+
+  vpc_config {
+    subnet_ids              = [aws_subnet.main.id, aws_subnet.second.id]
+    endpoint_private_access = true
+  }
+
+  enabled_cluster_log_types = ["api", "audit"]
+
+  depends_on = [aws_iam_role_policy_attachment.eks_cluster]
+  tags       = local.tags
+}
+
+resource "aws_eks_node_group" "main" {
+  cluster_name    = aws_eks_cluster.main.name
+  node_group_name = "workers"
+  node_role_arn   = aws_iam_role.eks_node.arn
+  subnet_ids      = [aws_subnet.main.id, aws_subnet.second.id]
+  instance_types  = ["m5.large"]
+
+  scaling_config {
+    desired_size = 2
+    max_size     = 3
+    min_size     = 1
+  }
+
+  update_config {
+    max_unavailable = 1
+  }
+
+  labels = { pool = "general" }
+
+  depends_on = [
+    aws_iam_role_policy_attachment.eks_node_worker,
+    aws_iam_role_policy_attachment.eks_node_cni,
+    aws_iam_role_policy_attachment.eks_node_ecr,
+  ]
+  tags = local.tags
+}
+
+resource "aws_eks_fargate_profile" "batch" {
+  cluster_name           = aws_eks_cluster.main.name
+  fargate_profile_name   = "batch"
+  pod_execution_role_arn = aws_iam_role.eks_pods.arn
+  subnet_ids             = [aws_subnet.main.id, aws_subnet.second.id]
+
+  selector {
+    namespace = "batch"
+  }
+
+  depends_on = [aws_iam_role_policy_attachment.eks_pods]
+  tags       = local.tags
+}
+
+data "aws_eks_addon_version" "vpc_cni" {
+  addon_name         = "vpc-cni"
+  kubernetes_version = aws_eks_cluster.main.version
+  most_recent        = true
+}
+
+resource "aws_eks_addon" "vpc_cni" {
+  cluster_name                = aws_eks_cluster.main.name
+  addon_name                  = "vpc-cni"
+  addon_version               = data.aws_eks_addon_version.vpc_cni.version
+  resolve_conflicts_on_create = "OVERWRITE"
+  tags                        = local.tags
+}
+
+resource "aws_eks_access_entry" "handler" {
+  cluster_name      = aws_eks_cluster.main.name
+  principal_arn     = aws_iam_role.handler.arn
+  kubernetes_groups = ["jobs"]
+  tags              = local.tags
+}
+
+resource "aws_eks_access_policy_association" "handler" {
+  cluster_name  = aws_eks_cluster.main.name
+  policy_arn    = "arn:aws:eks::aws:cluster-access-policy/AmazonEKSViewPolicy"
+  principal_arn = aws_eks_access_entry.handler.principal_arn
+
+  access_scope {
+    type       = "namespace"
+    namespaces = ["batch"]
+  }
+}

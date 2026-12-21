@@ -151,6 +151,10 @@
       "link": "/reference/efs"
     },
     {
+      "text": "EKS",
+      "link": "/reference/eks"
+    },
+    {
       "text": "ElastiCache",
       "link": "/reference/elasticache"
     },

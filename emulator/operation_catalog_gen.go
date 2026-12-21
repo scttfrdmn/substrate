@@ -6,7 +6,7 @@
 // router does not route; `make operation-catalog-check` fails when the projection is
 // stale. See cmd/gen-operation-catalog for why this is generated and not declared (#1095).
 //
-// 73 plugins, 1350 routed operations.
+// 74 plugins, 1390 routed operations.
 //
 // Regenerate with `make operation-catalog`.
 
@@ -619,6 +619,48 @@ var routedOperations = map[string][]string{
 		"TagResource",
 		"UntagResource",
 		"UpdateFileSystem",
+	},
+	"eks": {
+		"AssociateAccessPolicy",
+		"AssociateIdentityProviderConfig",
+		"CreateAccessEntry",
+		"CreateAddon",
+		"CreateCluster",
+		"CreateFargateProfile",
+		"CreateNodegroup",
+		"DeleteAccessEntry",
+		"DeleteAddon",
+		"DeleteCluster",
+		"DeleteFargateProfile",
+		"DeleteNodegroup",
+		"DescribeAccessEntry",
+		"DescribeAddon",
+		"DescribeAddonVersions",
+		"DescribeCluster",
+		"DescribeFargateProfile",
+		"DescribeIdentityProviderConfig",
+		"DescribeNodegroup",
+		"DescribeUpdate",
+		"DisassociateAccessPolicy",
+		"DisassociateIdentityProviderConfig",
+		"ListAccessEntries",
+		"ListAccessPolicies",
+		"ListAddons",
+		"ListAssociatedAccessPolicies",
+		"ListClusters",
+		"ListFargateProfiles",
+		"ListIdentityProviderConfigs",
+		"ListNodegroups",
+		"ListTagsForResource",
+		"ListUpdates",
+		"TagResource",
+		"UntagResource",
+		"UpdateAccessEntry",
+		"UpdateAddon",
+		"UpdateClusterConfig",
+		"UpdateClusterVersion",
+		"UpdateNodegroupConfig",
+		"UpdateNodegroupVersion",
 	},
 	"elasticache": {
 		"AddTagsToResource",

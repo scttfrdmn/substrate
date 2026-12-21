@@ -121,6 +121,10 @@
       "apiVersion": "2015-02-01",
       "operations": 13
     },
+    "eks": {
+      "apiVersion": "2017-11-01",
+      "operations": 40
+    },
     "elasticache": {
       "apiVersion": "2015-02-02",
       "operations": 17

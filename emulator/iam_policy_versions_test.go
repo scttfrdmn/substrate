@@ -17,7 +17,7 @@ import (
 // GetPolicyVersion and ListPolicyVersions (#498).
 //
 // The point of these operations is that a managed policy's *document* becomes observable
-// over the wire. GetPolicy returns metadata only, matching AWS, so before this the 52
+// over the wire. GetPolicy returns metadata only, matching AWS, so before this the 55
 // bundled documents — several copied verbatim from their AWS reference pages — were
 // readable by a Go consumer through GetManagedPolicy and by no consumer over HTTP.
 

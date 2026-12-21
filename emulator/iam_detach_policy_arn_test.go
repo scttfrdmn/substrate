@@ -157,7 +157,7 @@ func TestDetachPolicy_AWellFormedUnattachedARNAnswersNoSuchEntity(t *testing.T) 
 	//
 	// It is also not in tension with #499's refusal to require the *policy* to exist. Substrate
 	// holds every attachment it was told about, so absence is a fact it can report; policy
-	// existence is a fact it cannot, bundling 52 of roughly 1,200 managed policies.
+	// existence is a fact it cannot, bundling 55 of roughly 1,200 managed policies.
 	const arn = "arn:aws:iam::123456789012:policy/never-attached"
 
 	for _, target := range iamAttachTargets {

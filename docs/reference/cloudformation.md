@@ -90,7 +90,7 @@ over the network and is never run in CI).
 | A `Ref` or `Fn::Sub` name that is not a parameter, a resource or a pseudo-parameter | `Template format error: Unresolved resource dependencies [X] in the Resources block of the template` | the re:Post template-validation article |
 | The same in `Outputs` (`Value` or `Export.Name`) | `Unresolved resource dependencies [X] in the Outputs block of the template` | observed: CLI output quoted in the Bugs That Bite write-up and on Server Fault, with no prefix |
 | An `Fn::GetAtt` to an undeclared resource | `Template error: instance of Fn::GetAtt references undefined resource X` | observed: Stack Overflow 41855596, aws-cdk #22046 |
-| A type CloudFormation recognizes but substrate does not emulate (**strict mode**) | `Template declares resource types substrate does not emulate: [AWS::EKS::Cluster (Cluster)]. …` naming the opt-out | substrate's own |
+| A type CloudFormation recognizes but substrate does not emulate (**strict mode**) | `Template declares resource types substrate does not emulate: [AWS::AmazonMQ::Broker (Broker)]. …` naming the opt-out | substrate's own |
 
 The reference walk is **condition-blind**: it does not evaluate `Fn::If`, so an undeclared
 name inside an untaken branch is refused, as CloudFormation's template check refuses it. A

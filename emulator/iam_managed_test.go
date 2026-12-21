@@ -12,7 +12,7 @@ import (
 
 func TestListManagedPolicies_Count(t *testing.T) {
 	policies := emulator.ListManagedPolicies()
-	assert.Len(t, policies, 52, "expected exactly 52 bundled managed policies")
+	assert.Len(t, policies, 55, "expected exactly 55 bundled managed policies")
 }
 
 // TestListManagedPolicies_ARNFormat asserts each ARN is the policy's Path and PolicyName

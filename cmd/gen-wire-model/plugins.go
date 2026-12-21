@@ -58,6 +58,7 @@ var pluginModels = []pluginModel{
 	{plugin: "ecr", models: []string{"ecr"}},
 	{plugin: "ecs", models: []string{"ecs"}},
 	{plugin: "efs", models: []string{"efs"}},
+	{plugin: "eks", models: []string{"eks"}},
 	{plugin: "elasticache", models: []string{"elasticache"}},
 	{plugin: "elasticloadbalancing", models: []string{"elbv2", "elb"}},
 	{plugin: "emrserverless", models: []string{"emr-serverless"}},

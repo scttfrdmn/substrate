@@ -158,6 +158,15 @@ var cfnGeneratedNameTypes = map[string]cfnNameConstraint{
 	// unique physical ID to name the resource" (CloudFormation resource custom naming).
 	"AWS::EC2::SecurityGroup": {maxLen: 255, nameProp: "GroupName"},
 
+	// EKS (#1716). A cluster name "can't be longer than 100 characters" (AWS::EKS::Cluster's Name);
+	// a node group's is refused past 63 ("nodeGroupName can't be longer than 63 characters!", observed
+	// through CreateNodegroup). Fargate profile and identity provider config names publish no bound,
+	// so theirs, 100, is substrate's.
+	"AWS::EKS::Cluster":                {maxLen: 100, nameProp: "Name"},
+	"AWS::EKS::Nodegroup":              {maxLen: eksNodegroupNameMax, nameProp: "NodegroupName"},
+	"AWS::EKS::FargateProfile":         {maxLen: 100, nameProp: "FargateProfileName"},
+	"AWS::EKS::IdentityProviderConfig": {maxLen: 100, nameProp: "IdentityProviderConfigName"},
+
 	// AWS::ApiGateway::Method is the one entry with no name property at all, and
 	// so the one whose bound does not come from a service limit. API Gateway's
 	// REST API has no method identifier — API_Method carries the eleven
