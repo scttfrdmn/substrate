@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- Docs: an npm `overrides` entry builds the site with vite 6.4.6, clearing the six dev-server advisories VitePress 1.x's vite 5 range left open (#1762).
+
 ## [v0.135.0] - 2026-12-20
 
 ### Added
