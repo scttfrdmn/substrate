@@ -283,6 +283,7 @@ func TestEKS_AccessEntryPrincipalsThatLookLikeRoutes(t *testing.T) {
 	e.ok("DELETE", "/clusters/routes/access-entries/"+literal, nil)
 	status, _, raw := e.call("GET", "/clusters/routes/access-entries/"+url.PathEscape(literal)+"/extra", nil)
 	assert.GreaterOrEqualf(t, status, 400, "an escaped principal followed by an unrouted segment matches nothing: %s", raw)
+	e.ts.AssertReplay(t)
 }
 
 // TestEKS_TheCreatorEntryKeepsTheRolesPath checks that an assumed-role creator's access entry names
