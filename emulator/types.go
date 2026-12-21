@@ -60,6 +60,14 @@ type AWSRequest struct {
 	// and most of the clear endpoints carry their key in the query (#1140).
 	Path string
 
+	// RawPath is Path as the caller escaped it, set only when that escaping differs from
+	// Path's default encoding (url.URL.RawPath) and Path is the URL's own path, not an S3
+	// virtual-hosted rewrite. A REST label that can itself hold a slash, sent as %2F, is one
+	// segment here and several in Path; [parseEKSOperation] routes an access entry's
+	// principalArn on it. Empty for an in-process AWSRequest built by hand, which is routed on
+	// Path alone.
+	RawPath string `json:"RawPath,omitempty"`
+
 	// Protocol is the wire serialization the caller used, classified by
 	// [detectWireProtocol] during parsing.
 	//

@@ -94,7 +94,7 @@ var operationResolvers = map[string]func(req *AWSRequest) string{
 		return op
 	},
 	"eks": func(req *AWSRequest) string {
-		op, _ := parseEKSOperation(requestMethod(req), req.Path)
+		op, _ := parseEKSOperation(requestMethod(req), req.Path, req.RawPath)
 		return op
 	},
 	"emrserverless": func(req *AWSRequest) string {

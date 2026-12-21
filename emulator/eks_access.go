@@ -29,6 +29,9 @@ var eksAccessEntryTypes = []string{"EC2_LINUX", "EC2_WINDOWS", "FARGATE_LINUX", 
 // entry. You can't specify the same ARN in more than one access entry" (CreateAccessEntry).
 var eksPrincipalARNPattern = regexp.MustCompile(`^arn:aws[a-z-]*:iam::(\d{12}):(role|user)/(.+)$`)
 
+// eksAccessPolicyARNPattern is the shape an access policy's ARN takes ([eksAccessPolicyARN]).
+var eksAccessPolicyARNPattern = regexp.MustCompile(`^arn:aws[a-z-]*:eks::aws:cluster-access-policy/[^/]+$`)
+
 // eksAccessPolicies are the access policies ListAccessPolicies lists and AssociateAccessPolicy
 // accepts, in the order the user guide's access-policy-permissions.html gives them.
 var eksAccessPolicies = []string{

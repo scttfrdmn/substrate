@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync"
@@ -77,7 +78,7 @@ type eksPathParams struct {
 
 // HandleRequest dispatches an EKS REST-JSON request to its handler.
 func (p *EKSPlugin) HandleRequest(ctx *RequestContext, req *AWSRequest) (*AWSResponse, error) {
-	op, params := parseEKSOperation(requestMethod(req), req.Path)
+	op, params := parseEKSOperation(requestMethod(req), req.Path, req.RawPath)
 	switch op {
 	case "CreateCluster":
 		return p.createCluster(ctx, req)
@@ -165,16 +166,19 @@ func (p *EKSPlugin) HandleRequest(ctx *RequestContext, req *AWSRequest) (*AWSRes
 }
 
 // parseEKSOperation derives the EKS operation and its path parameters from the method and the
-// decoded path, against the requestUri each operation declares in botocore's eks model.
+// path, against the requestUri each operation declares in botocore's eks model. rawPath is the
+// path as the caller escaped it ([AWSRequest.RawPath]), or "" when it is path's default encoding.
 //
-// Two kinds of parameter carry slashes once decoded, so neither is read as one segment. A tag
-// route's resourceArn is everything after /tags/, as Scheduler's is. An access entry's principalArn
-// sits between /access-entries/ and either the end of the path, /access-policies, or
-// /access-policies/{policyArn}, and an IAM role ARN may carry a path of its own, so the access-entry
-// arms are anchored at both ends, as [parseKafkaOperation]'s are: the policy suffix is recognized
-// only when what follows /access-policies/ is itself an ARN. Every other parameter is one segment,
-// and a path with a further segment matches nothing.
-func parseEKSOperation(method, path string) (string, eksPathParams) {
+// Two kinds of parameter carry slashes once decoded, so neither is read as one segment of path. A
+// tag route's resourceArn is everything after /tags/, as Scheduler's is. An access entry's
+// principalArn sits between /access-entries/ and either the end of the path, /access-policies, or
+// /access-policies/{policyArn}, and an IAM role ARN may carry a path of its own, which may itself
+// hold an access-policies segment. Every AWS SDK escapes a non-greedy label's slashes as %2F, so
+// the access-entry arms route on rawPath's segments when the principal arrives that way
+// ([parseEKSAccessEntryRaw]); only a principal sent with literal slashes is routed on the decoded
+// path ([parseEKSAccessEntryPath]). Every other parameter is one segment, and a path with a further
+// segment matches nothing.
+func parseEKSOperation(method, path, rawPath string) (string, eksPathParams) {
 	var pp eksPathParams
 	switch {
 	case path == "/clusters":
@@ -200,6 +204,9 @@ func parseEKSOperation(method, path string) (string, eksPathParams) {
 	}
 
 	if principal, ok := strings.CutPrefix(sub, "access-entries/"); ok {
+		if op, raw, ok := parseEKSAccessEntryRaw(method, rawPath, pp); ok {
+			return op, raw
+		}
 		return parseEKSAccessEntryPath(method, principal, pp)
 	}
 
@@ -276,16 +283,61 @@ func parseEKSOperation(method, path string) (string, eksPathParams) {
 	return "", eksPathParams{}
 }
 
-// parseEKSAccessEntryPath routes the part of an access-entry path after /access-entries/; see
-// [parseEKSOperation] for the anchoring.
+// parseEKSAccessEntryRaw routes an access-entry path on its escaped segments, which is exact: the
+// principal and the policy ARN are one segment each, whatever slashes they hold once decoded. It
+// reports false, leaving [parseEKSAccessEntryPath] to route, when rawPath is empty, is not an
+// access-entry path, or carries the principal with literal slashes, so that its first segment
+// decodes to no complete IAM role or user ARN.
+func parseEKSAccessEntryRaw(method, rawPath string, pp eksPathParams) (string, eksPathParams, bool) {
+	segs := strings.Split(strings.TrimPrefix(rawPath, "/"), "/")
+	if rawPath == "" || len(segs) < 4 || segs[0] != "clusters" || segs[2] != "access-entries" {
+		return "", pp, false
+	}
+	decoded := make([]string, 0, len(segs)-3)
+	for _, seg := range segs[3:] {
+		d, err := url.PathUnescape(seg)
+		if err != nil {
+			return "", pp, false
+		}
+		decoded = append(decoded, d)
+	}
+	if !eksPrincipalARNPattern.MatchString(decoded[0]) {
+		return "", pp, false
+	}
+	pp.PrincipalARN = decoded[0]
+	switch {
+	case len(decoded) == 1:
+		return eksPick(method, map[string]string{
+			http.MethodGet: "DescribeAccessEntry", http.MethodPost: "UpdateAccessEntry", http.MethodDelete: "DeleteAccessEntry",
+		}), pp, true
+	case len(decoded) == 2 && decoded[1] == "access-policies":
+		return eksPick(method, map[string]string{
+			http.MethodPost: "AssociateAccessPolicy", http.MethodGet: "ListAssociatedAccessPolicies",
+		}), pp, true
+	case len(decoded) == 3 && decoded[1] == "access-policies":
+		pp.PolicyARN = decoded[2]
+		return eksPick(method, map[string]string{http.MethodDelete: "DisassociateAccessPolicy"}), pp, true
+	}
+	return "", eksPathParams{}, true
+}
+
+// parseEKSAccessEntryPath routes the part of a decoded access-entry path after /access-entries/,
+// for a principal sent with literal slashes. A suffix is read as /access-policies or
+// /access-policies/{policyArn} only when what precedes it is a complete IAM role or user ARN and
+// the policy part an EKS access-policy ARN; otherwise the whole remainder is the principal. That
+// still leaves one reading ambiguous — a role named access-policies under a path — which no SDK
+// sends, since each escapes the principal's slashes ([parseEKSAccessEntryRaw]).
 func parseEKSAccessEntryPath(method, rest string, pp eksPathParams) (string, eksPathParams) {
 	const policies = "/access-policies"
-	if i := strings.LastIndex(rest, policies+"/"); i >= 0 && strings.HasPrefix(rest[i+len(policies)+1:], "arn:") {
-		pp.PrincipalARN = rest[:i]
-		pp.PolicyARN = rest[i+len(policies)+1:]
-		return eksPick(method, map[string]string{http.MethodDelete: "DisassociateAccessPolicy"}), pp
+	if i := strings.LastIndex(rest, policies+"/"); i >= 0 {
+		principal, policy := rest[:i], rest[i+len(policies)+1:]
+		if eksPrincipalARNPattern.MatchString(principal) && eksAccessPolicyARNPattern.MatchString(policy) {
+			pp.PrincipalARN = principal
+			pp.PolicyARN = policy
+			return eksPick(method, map[string]string{http.MethodDelete: "DisassociateAccessPolicy"}), pp
+		}
 	}
-	if principal, ok := strings.CutSuffix(rest, policies); ok {
+	if principal, ok := strings.CutSuffix(rest, policies); ok && eksPrincipalARNPattern.MatchString(principal) {
 		pp.PrincipalARN = principal
 		return eksPick(method, map[string]string{
 			http.MethodPost: "AssociateAccessPolicy", http.MethodGet: "ListAssociatedAccessPolicies",

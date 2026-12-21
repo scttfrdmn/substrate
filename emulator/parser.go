@@ -168,6 +168,10 @@ func ParseAWSRequest(r *http.Request) (*AWSRequest, *RequestContext, error) {
 		operation = extractOperation(target, params, r.Method, r.URL.Path)
 	}
 	region := extractRegion(host, authHeader)
+	rawPath := ""
+	if effectivePath == r.URL.Path {
+		rawPath = r.URL.RawPath
+	}
 
 	req := &AWSRequest{
 		Service:          service,
@@ -177,6 +181,7 @@ func ParseAWSRequest(r *http.Request) (*AWSRequest, *RequestContext, error) {
 		Params:           params,
 		MultiValueParams: repeatedQueryParams(r.URL.Query()),
 		Path:             effectivePath,
+		RawPath:          rawPath,
 		// Classified here rather than at response time so every step of the pipeline
 		// — authorization, fault injection, the plugin, and the error serializer —
 		// agrees about what the caller sent. Both are pure reads of r's headers and

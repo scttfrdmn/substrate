@@ -237,3 +237,45 @@ func TestEKS_TagsOnEveryResourceKind(t *testing.T) {
 	}
 	e.refused(400, "BadRequestException", "POST", "/tags/"+url.PathEscape(c["arn"].(string)), map[string]any{"tags": many})
 }
+
+// TestEKS_AccessEntryPrincipalsThatLookLikeRoutes checks that a principal whose role is named
+// access-policies, or whose path holds an access-policies segment followed by an ARN-like one, is
+// routed as one principal when its slashes are escaped, as every SDK sends them, and that a
+// principal sent with literal slashes is read whole unless a policy route's ARN shape follows it.
+func TestEKS_AccessEntryPrincipalsThatLookLikeRoutes(t *testing.T) {
+	t.Parallel()
+	e := newEKSEnv(t)
+	e.apiCluster("routes")
+	policy := "arn:aws:eks::aws:cluster-access-policy/AmazonEKSViewPolicy"
+	scope := map[string]any{"policyArn": policy, "accessScope": map[string]any{"type": "cluster"}}
+	for _, principal := range []string{
+		"arn:aws:iam::123456789012:role/access-policies",
+		"arn:aws:iam::123456789012:role/access-policies/arn:aws:x/ops",
+		"arn:aws:iam::123456789012:role/team/access-policies",
+	} {
+		t.Run(principal, func(t *testing.T) {
+			e.ok("POST", "/clusters/routes/access-entries", map[string]any{"principalArn": principal})
+			path := eksEntryPath("routes", principal)
+			assert.Equal(t, principal, e.ok("GET", path, nil)["accessEntry"].(map[string]any)["principalArn"])
+			assert.Equal(t, principal, e.ok("POST", path+"/access-policies", scope)["principalArn"])
+			listed := e.ok("GET", path+"/access-policies", nil)
+			assert.Equal(t, principal, listed["principalArn"])
+			require.Len(t, listed["associatedAccessPolicies"], 1)
+			e.ok("DELETE", path+"/access-policies/"+url.PathEscape(policy), nil)
+			assert.Empty(t, e.ok("GET", path+"/access-policies", nil)["associatedAccessPolicies"])
+			e.ok("DELETE", path, nil)
+			e.refused(404, "ResourceNotFoundException", "GET", path, nil)
+		})
+	}
+
+	literal := "arn:aws:iam::123456789012:role/access-policies"
+	e.ok("POST", "/clusters/routes/access-entries", map[string]any{"principalArn": literal})
+	assert.Equal(t, literal, e.ok("GET", "/clusters/routes/access-entries/"+literal, nil)["accessEntry"].(map[string]any)["principalArn"],
+		"a literal role/access-policies is a principal, since arn:...:role alone names none")
+	e.ok("POST", "/clusters/routes/access-entries/"+literal+"/access-policies", scope)
+	assert.Len(t, e.ok("GET", "/clusters/routes/access-entries/"+literal+"/access-policies", nil)["associatedAccessPolicies"], 1)
+	e.ok("DELETE", "/clusters/routes/access-entries/"+literal+"/access-policies/"+policy, nil)
+	e.ok("DELETE", "/clusters/routes/access-entries/"+literal, nil)
+	status, _, raw := e.call("GET", "/clusters/routes/access-entries/"+url.PathEscape(literal)+"/extra", nil)
+	assert.GreaterOrEqualf(t, status, 400, "an escaped principal followed by an unrouted segment matches nothing: %s", raw)
+}
