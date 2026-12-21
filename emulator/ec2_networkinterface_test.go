@@ -57,7 +57,7 @@ func TestEC2_RunInstances_NetworkInterface(t *testing.T) {
 		Reservations []struct {
 			Instances []struct {
 				SubnetID        string `xml:"subnetId"`
-				PublicIPAddress string `xml:"publicIpAddress"`
+				PublicIPAddress string `xml:"ipAddress"`
 			} `xml:"instancesSet>item"`
 		} `xml:"reservationSet>item"`
 	}

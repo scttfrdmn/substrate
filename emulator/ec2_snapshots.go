@@ -201,22 +201,32 @@ func (p *EC2Plugin) ec2Volume(reqCtx *RequestContext, volumeID string) (EC2Volum
 // It sits beside [EC2Plugin.ec2InstanceRootVolume] because the two are the same idea — read
 // the source instance rather than fabricate a constant for the AMI — and the constants that
 // idea replaced are what #689 and #750 each had to undo.
-func (p *EC2Plugin) ec2InstanceSourceImage(reqCtx *RequestContext, instanceID string) (EC2Image, bool) {
-	data, err := p.state.Get(context.Background(), ec2Namespace,
-		"instance:"+reqCtx.AccountID+"/"+reqCtx.Region+"/"+instanceID)
-	if err != nil || data == nil {
-		return EC2Image{}, false
-	}
-	var inst EC2Instance
-	if json.Unmarshal(data, &inst) != nil {
+func (p *EC2Plugin) ec2InstanceSourceImage(reqCtx *RequestContext, inst EC2Instance) (EC2Image, bool) {
+	if inst.ImageID == "" {
 		return EC2Image{}, false
 	}
 	return p.resolveImage(reqCtx, inst.ImageID)
 }
 
-// ec2InstanceRootVolume is the ID and size in GiB of the volume attached to instanceID at
-// a root device name. It reports an empty ID and [ec2DefaultVolumeSizeGiB] when the
-// instance has no root volume in state.
+// ec2SourceInstance reads the instance CreateImage images. An instance that is gone, or whose
+// record does not read, is reported as a record carrying only its ID, which is what
+// [EC2Plugin.ec2InstanceRootVolume] and [EC2Plugin.ec2InstanceSourceImage] need to answer for it.
+func (p *EC2Plugin) ec2SourceInstance(reqCtx *RequestContext, instanceID string) EC2Instance {
+	data, err := p.state.Get(context.Background(), ec2Namespace,
+		"instance:"+reqCtx.AccountID+"/"+reqCtx.Region+"/"+instanceID)
+	if err != nil || data == nil {
+		return EC2Instance{InstanceID: instanceID}
+	}
+	var inst EC2Instance
+	if json.Unmarshal(data, &inst) != nil {
+		return EC2Instance{InstanceID: instanceID}
+	}
+	return inst
+}
+
+// ec2InstanceRootVolume is the ID and size in GiB of the volume attached to inst at its
+// root device ([ec2InstanceIsRootDevice]). It reports an empty ID and [ec2DefaultVolumeSizeGiB]
+// when the instance has no root volume in state.
 //
 // CreateImage needs both, because the snapshot it mints backs the AMI's root device: its
 // size was the literal 8 through v0.105.0 — so an AMI made from an instance whose root
@@ -229,7 +239,7 @@ func (p *EC2Plugin) ec2InstanceSourceImage(reqCtx *RequestContext, instanceID st
 // has no volumes at all, and every launch since #666 materializes a root volume, so the
 // fallback is reached only where there is nothing better to read. It is the same constant
 // DescribeImages fabricates a mapping for, so the two still agree in that case.
-func (p *EC2Plugin) ec2InstanceRootVolume(reqCtx *RequestContext, instanceID string) (volumeID string, sizeGiB int64, err error) {
+func (p *EC2Plugin) ec2InstanceRootVolume(reqCtx *RequestContext, inst EC2Instance) (volumeID string, sizeGiB int64, err error) {
 	ctx := context.Background()
 	keys, err := p.state.List(ctx, ec2Namespace, ec2VolumeStatePrefix(reqCtx.AccountID, reqCtx.Region))
 	if err != nil {
@@ -245,7 +255,7 @@ func (p *EC2Plugin) ec2InstanceRootVolume(reqCtx *RequestContext, instanceID str
 			continue
 		}
 		for _, att := range vol.Attachments {
-			if att.InstanceID == instanceID && ec2IsRootDevice(att.Device) {
+			if att.InstanceID == inst.InstanceID && ec2InstanceIsRootDevice(inst, att.Device) {
 				return vol.VolumeID, int64(vol.Size), nil
 			}
 		}

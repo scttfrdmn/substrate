@@ -17,13 +17,13 @@ import (
 //	productCodes | sourceDestCheck | groupSet | ebsOptimized | sriovNetSupport |
 //	enaSupport | enclaveOptions | disableApiStop
 //
-// Substrate reads the nine that correspond to state it actually holds: the instance's own
-// record for most, its primary network interface for sourceDestCheck (#1738). The rest are
-// deliberately rejected rather than answered with a default: reporting
-// rootDeviceName as /dev/xvda, say, would be indistinguishable from a real instance
-// whose root device is named that, and a consumer asserting on it would get a green test
-// built on a value substrate invented. An error is the honest answer, and it is the same
-// error real EC2 gives for a name it does not accept.
+// Substrate reads the ten that correspond to state it actually holds: the instance's own
+// record for most, its primary network interface for sourceDestCheck (#1738), and the device
+// its root volume was launched at for rootDeviceName (#1786). The rest are deliberately rejected
+// rather than answered with a default: reporting kernel as some aki- ID, say, would be
+// indistinguishable from a real instance that has one, and a consumer asserting on it would get
+// a green test built on a value substrate invented. An error is the honest answer, and it is the
+// same error real EC2 gives for a name it does not accept.
 //
 // enaSupport is the case that makes this concrete. It is in the Valid Values list,
 // and the reference still says "Note that the enaSupport attribute is not
@@ -39,6 +39,7 @@ const (
 	ec2AttrDisableAPIStop        = "disableApiStop"
 	ec2AttrEbsOptimized          = "ebsOptimized"
 	ec2AttrSourceDestCheck       = "sourceDestCheck"
+	ec2AttrRootDeviceName        = "rootDeviceName"
 )
 
 // ec2ShutdownBehaviorStop and ec2ShutdownBehaviorTerminate are ShutdownBehavior's published
@@ -152,6 +153,10 @@ type ec2InstanceAttributeXML struct {
 	EbsOptimized     *ec2AttributeValueXML `xml:"ebsOptimized,omitempty"`
 	SourceDestCheck  *ec2AttributeValueXML `xml:"sourceDestCheck,omitempty"`
 
+	// RootDeviceName is the device the root volume was launched at (#1786), present-but-empty for
+	// a record that carries none, as an unset userData is.
+	RootDeviceName *ec2AttributeValueXML `xml:"rootDeviceName,omitempty"`
+
 	// BlockDeviceMappings is the other non-AttributeValue attribute substrate answers,
 	// and it is a pointer for the same reason Groups is (#669). AWS publishes no
 	// blockDeviceMapping example on this operation, so the present-but-empty shape for
@@ -257,6 +262,8 @@ func (p *EC2Plugin) describeInstanceAttribute(reqCtx *RequestContext, req *AWSRe
 			return nil, idxErr
 		}
 		resp.SourceDestCheck = &ec2AttributeValueXML{Value: strconv.FormatBool(ec2InstanceSourceDestCheck(*inst, idx))}
+	case ec2AttrRootDeviceName:
+		resp.RootDeviceName = &ec2AttributeValueXML{Value: inst.RootDeviceName}
 	case ec2AttrBlockDeviceMapping:
 		// Derived from the volume records rather than from the launch's recorded
 		// mappings, so the answer tracks attachments made and broken after launch; see
@@ -278,7 +285,7 @@ func ec2AttributeSupported(attr string) bool {
 	switch attr {
 	case ec2AttrUserData, ec2AttrInstanceType, ec2AttrGroupSet, ec2AttrDisableAPITermination,
 		ec2AttrBlockDeviceMapping, ec2AttrShutdownBehavior, ec2AttrDisableAPIStop, ec2AttrEbsOptimized,
-		ec2AttrSourceDestCheck:
+		ec2AttrSourceDestCheck, ec2AttrRootDeviceName:
 		return true
 	default:
 		return false

@@ -15,14 +15,14 @@ generated — so a new `case` in the switch has to be given a row by hand.
 
 | Operation | Notes |
 |-----------|-------|
-| RunInstances | A launch naming no subnet lands in the [default VPC](#the-default-vpc)'s default subnet for its `Placement.AvailabilityZone` (zone a when it names none), and is refused with `VPCIdNotSpecified` when the account has none or `InvalidInput` when the zone has no default subnet; a `SubnetId` naming no subnet is `InvalidSubnetID.NotFound` ([#1551](https://github.com/scttfrdmn/substrate/issues/1551)); `InstanceMarketOptions.MarketType=spot` [launches a Spot Instance with its own request](#spot-instance-requests); [requires an AMI that resolves](#runinstances-requires-a-resolvable-ami), from the caller's own images or the [bundled catalog](#which-amis-resolve), and [resolves an `ImageId` of `resolve:ssm:<parameter>`](#an-imageid-may-name-a-systems-manager-parameter); [refuses an AMI whose architecture the instance type cannot run](#an-ami-the-instance-type-cannot-run-is-refused); refuses a launch template identifier [of the wrong shape](#a-missing-launch-template-is-refused-by-the-identifier-named); [merges a named launch template field by field](#a-launch-template-merges-with-the-request-field-by-field); [validates MinCount/MaxCount](#mincount-and-maxcount); [refuses an invalid block device mapping](#a-mapping-aws-refuses-is-refused-with-invalidblockdevicemapping); reports [`groupSet`](#security-groups-on-an-instance), [`blockDeviceMapping`](#an-instance-reports-its-own-block-devices), [`placement`](#an-instance-s-architecture-and-placement-group) (with the placement group named by `Placement.GroupName` or `Placement.GroupId`, which must exist — naming both is `InvalidParameterCombination`), [`architecture`](#an-instance-s-architecture-and-placement-group) and [`metadataOptions`](#instance-metadata-options); records `InstanceInitiatedShutdownBehavior`, `DisableApiStop` and `EbsOptimized`, from the request or its launch template, as [instance attributes](#instance-attributes); a `ClientToken` [makes the launch idempotent](#a-client-token-makes-a-launch-idempotent); the launched instance is born `pending` — see [Seeding an instance-state progression](#seeding-an-instance-state-progression) |
-| DescribeInstances | [Explicit resource IDs](#explicit-resource-ids); reports [`groupSet`](#security-groups-on-an-instance), [`blockDeviceMapping`](#an-instance-reports-its-own-block-devices), [`placement`](#an-instance-s-architecture-and-placement-group), [`architecture`](#an-instance-s-architecture-and-placement-group), [`metadataOptions`](#instance-metadata-options), `clientToken`, `ebsOptimized` and `sourceDestCheck`; eighteen filters, `instance-lifecycle`, `spot-instance-request-id`, `architecture`, `placement-group-name`, `client-token`, `ebs-optimized` and `source-dest-check` among them, and [filter names are checked](#one-rule-for-an-unrecognized-filter-name). Paginates on `MaxResults`/`NextToken`, counting instances rather than reservations — see [One offset paginator, shared](#one-offset-paginator-shared) |
+| RunInstances | A launch naming no subnet lands in the [default VPC](#the-default-vpc)'s default subnet for its `Placement.AvailabilityZone` (zone a when it names none), and is refused with `VPCIdNotSpecified` when the account has none or `InvalidInput` when the zone has no default subnet; a `SubnetId` naming no subnet is `InvalidSubnetID.NotFound` ([#1551](https://github.com/scttfrdmn/substrate/issues/1551)); `InstanceMarketOptions.MarketType=spot` [launches a Spot Instance with its own request](#spot-instance-requests); [requires an AMI that resolves](#runinstances-requires-a-resolvable-ami), from the caller's own images or the [bundled catalog](#which-amis-resolve), and [resolves an `ImageId` of `resolve:ssm:<parameter>`](#an-imageid-may-name-a-systems-manager-parameter); [refuses an AMI whose architecture the instance type cannot run](#an-ami-the-instance-type-cannot-run-is-refused); refuses a launch template identifier [of the wrong shape](#a-missing-launch-template-is-refused-by-the-identifier-named); [merges a named launch template field by field](#a-launch-template-merges-with-the-request-field-by-field); [validates MinCount/MaxCount](#mincount-and-maxcount); [refuses an invalid block device mapping](#a-mapping-aws-refuses-is-refused-with-invalidblockdevicemapping); reports [`groupSet`](#security-groups-on-an-instance), [`blockDeviceMapping`](#an-instance-reports-its-own-block-devices), [`placement`](#an-instance-s-architecture-and-placement-group) (with the placement group named by `Placement.GroupName` or `Placement.GroupId`, which must exist — naming both is `InvalidParameterCombination`), [`architecture`](#an-instance-s-architecture-and-placement-group), [`metadataOptions`](#instance-metadata-options), the public IPv4 address as `ipAddress` and [`rootDeviceName`/`rootDeviceType`](#launch-time-storage); [launches the AMI's own EBS devices](#launch-time-storage) beside the request's; records `InstanceInitiatedShutdownBehavior`, `DisableApiStop` and `EbsOptimized`, from the request or its launch template, as [instance attributes](#instance-attributes); a `ClientToken` [makes the launch idempotent](#a-client-token-makes-a-launch-idempotent); the launched instance is born `pending` — see [Seeding an instance-state progression](#seeding-an-instance-state-progression) |
+| DescribeInstances | [Explicit resource IDs](#explicit-resource-ids); reports [`groupSet`](#security-groups-on-an-instance), [`blockDeviceMapping`](#an-instance-reports-its-own-block-devices), [`placement`](#an-instance-s-architecture-and-placement-group), [`architecture`](#an-instance-s-architecture-and-placement-group), [`metadataOptions`](#instance-metadata-options), `clientToken`, `ebsOptimized`, `sourceDestCheck`, the public IPv4 address as `ipAddress` (the element SDKs read as `PublicIpAddress`) and [`rootDeviceName`/`rootDeviceType`](#launch-time-storage); twenty-one filters, `instance-lifecycle`, `spot-instance-request-id`, `architecture`, `placement-group-name`, `client-token`, `ebs-optimized`, `source-dest-check`, `ip-address`, `root-device-name` and `root-device-type` among them, and [filter names are checked](#one-rule-for-an-unrecognized-filter-name). Paginates on `MaxResults`/`NextToken`, counting instances rather than reservations — see [One offset paginator, shared](#one-offset-paginator-shared) |
 | TerminateInstances | [Explicit resource IDs](#explicit-resource-ids); [honours termination protection, per Availability Zone](#termination-protection-is-honored-one-availability-zone-at-a-time), and [stop protection](#stop-protection-refuses-a-stop-and-a-termination) the same way; answers `shutting-down` as its own `currentState` — see [Seeding an instance-state progression](#seeding-an-instance-state-progression) |
 | StopInstances | [Explicit resource IDs](#explicit-resource-ids); answers `stopping` as its own `currentState`; refuses a `terminated` instance and a [stop-protected](#stop-protection-refuses-a-stop-and-a-termination) one, and then stops none of the instances named — see [Seeding an instance-state progression](#seeding-an-instance-state-progression) |
 | StartInstances | [Explicit resource IDs](#explicit-resource-ids); answers `pending` as its own `currentState`, and refuses a `terminated` instance — see [Seeding an instance-state progression](#seeding-an-instance-state-progression) |
 | RebootInstances | `InstanceId.N` is `Required: Yes` and **nothing reads it**: the operation answers `<return>true</return>` without resolving an ID or touching state. An unchanged `instanceState` is the nominal answer — AWS documents the reboot as asynchronous (*"it only queues a request to reboot"*) and as ignoring a terminated instance — so what diverges is only the refusal: an absent or unknown `InstanceId.N` is answered identically, where every other instance operation [is decided against every ID it names](#an-operation-naming-resources-by-id-is-decided-against-every-one-of-them) |
 | DescribeInstanceStatus | [Explicit resource IDs](#explicit-resource-ids); three of eighteen filters, and [filter names are checked](#one-rule-for-an-unrecognized-filter-name); reports `availabilityZone`, and a [seeded transient state](#seeding-an-instance-state-progression) both in `instanceState` and to its own `instance-state-name` filter. Paginates on `MaxResults`/`NextToken`, with no published range — see [One offset paginator, shared](#one-offset-paginator-shared) |
-| DescribeInstanceAttribute | Nine attributes, scalars `<value>`-wrapped — see [Instance attributes](#instance-attributes) |
+| DescribeInstanceAttribute | Ten attributes, scalars `<value>`-wrapped — see [Instance attributes](#instance-attributes) |
 | ModifyInstanceAttribute | `InstanceType.Value`, `UserData.Value`, `EbsOptimized.Value`, `DisableApiTermination.Value`, `DisableApiStop.Value`, `InstanceInitiatedShutdownBehavior.Value`, `SourceDestCheck.Value`; the first three [require a stopped instance](#modifying-an-attribute-requires-a-stopped-instance) |
 | DescribeInstanceCreditSpecifications | With `InstanceId.N`, each instance's `standard` or `unlimited` option (`standard` for a non-burstable type); without, the instances whose option is `unlimited`. `instance-id` filter; pages on `MaxResults` (5–1000) — see [Burstable credit specifications](#burstable-credit-specifications) |
 | ModifyInstanceCreditSpecification | Per-instance success or failure, with `InstanceCreditSpecification.NotSupported` for a non-burstable instance; `InvalidCpuCredits` and a duplicate instance refuse the request — see [Burstable credit specifications](#burstable-credit-specifications) |
@@ -217,7 +217,7 @@ one is refused on its neighbour — `tag:<key>` most conspicuously (see below).
 
 | Operation | Evaluated | Documented but inert |
 |---|---|---|
-| DescribeInstances | `architecture`, `availability-zone`, `client-token`, `ebs-optimized`, `image-id`, `instance-id`, `instance-lifecycle`, `instance-state-code`, `instance-state-name`, `instance-type`, `key-name`, `placement-group-name`, `source-dest-check`, `spot-instance-request-id`, `subnet-id`, `tag-key`, `tag:<key>`, `vpc-id` | the other 118 — the `network-interface.*`, `block-device-mapping.*`, `metadata-options.*`, `capacity-reservation*`, `private-dns-name-options.*`, `iam-instance-profile.*` and `operator.*` families, plus `platform`, `tenancy`, `root-device-type`, `owner-id` and the rest |
+| DescribeInstances | `architecture`, `availability-zone`, `client-token`, `ebs-optimized`, `image-id`, `instance-id`, `instance-lifecycle`, `instance-state-code`, `instance-state-name`, `instance-type`, `key-name`, `ip-address`, `placement-group-name`, `root-device-name`, `root-device-type`, `source-dest-check`, `spot-instance-request-id`, `subnet-id`, `tag-key`, `tag:<key>`, `vpc-id` | the other 115 — the `network-interface.*`, `block-device-mapping.*`, `metadata-options.*`, `capacity-reservation*`, `private-dns-name-options.*`, `iam-instance-profile.*` and `operator.*` families, plus `platform`, `tenancy`, `owner-id` and the rest |
 | DescribeImages | `architecture`, `block-device-mapping.snapshot-id`, `description`, `hypervisor`, `image-id`, `image-type`, `is-public`, `name`, `owner-alias`, `owner-id`, `platform`, `public-ssm-parameter-name`, `root-device-name`, `root-device-type`, `state`, `tag-key`, `tag:<key>`, `virtualization-type` | the other 25 — the `block-device-mapping.*` (bar `snapshot-id`), `image-watermark.*`, `product-code*`, `source-image*` and `state-reason-*` families, plus `creation-date`, the ENA/sriov and kernel/ramdisk names, the Allowed-AMIs and Free-Tier markers and the rest |
 | DescribeVolumes | `attachment.delete-on-termination`, `attachment.device`, `attachment.instance-id`, `availability-zone`, `size`, `snapshot-id`, `status`, `tag-key`, `tag:<key>`, `volume-id`, `volume-type` | `attachment.attach-time`, `attachment.status`, `availability-zone-id`, `create-time`, `encrypted`, `fast-restored`, `multi-attach-enabled`, `operator.managed`, `operator.principal` |
 | DescribeSnapshots | `description`, `encrypted`, `owner-id`, `progress`, `snapshot-id`, `start-time`, `status`, `tag-key`, `tag:<key>`, `volume-id`, `volume-size` | `owner-alias`, `storage-tier`, `transfer-type` |
@@ -2271,17 +2271,47 @@ no size, so a caller that wants to know how large a launch made its root volume
 has nowhere else to ask.
 
 **Every launch produces at least one volume.** A real instance always has a root
-volume whether or not the request mentions one, and `DescribeImages` already
-reports an 8 GiB `/dev/sda1` mapping for every AMI substrate serves, so a launch
-that declares no mapping gets a synthesized 8 GiB `gp2` volume at `/dev/sda1`
-rather than none. A mapping that *does* name a root device configures that root
-volume instead of adding a device beside it, which is AWS's own rule for a mapping
-whose device name the AMI's mapping already uses.
+volume whether or not the request mentions one, so a launch that declares no mapping
+for the root gets a synthesized one at the **AMI's root device** — the
+[`rootDeviceName`](#an-ami-reports-its-architecture-platform-and-root-device)
+`DescribeImages` reports: `/dev/xvda` on the bundled Amazon Linux and ECS images,
+`/dev/sda1` on Windows and Ubuntu, and a registered AMI's own `RootDeviceName`. It is sized
+and typed as the AMI's mapping for that device states, else 8 GiB `gp2`. A mapping that
+names the AMI's root device configures that root volume instead of adding a device beside
+it, which is AWS's own rule for a mapping whose device name the AMI's mapping already uses;
+a mapping naming no device at all is the root too.
 
-Root devices are recognized **by name**: `/dev/sda1` and `/dev/xvda`, the two
-spellings AWS's device-naming reference gives for the HVM root ("Differs by AMI").
-Substrate stores no per-AMI root device to compare against, so an AMI whose real
-root device is neither is out of reach here.
+**The AMI's other devices are launched as well** (#1786). The user guide: "By default, an
+instance that you launch includes any storage devices specified in the block device mapping
+of the AMI", and a launch's own mappings "overwrite or merge with the block device mapping of
+the AMI". So every EBS device a registered AMI's mapping names becomes a volume of the
+instance, unless the request names that device: a mapping there
+[overrides it](#a-mapping-aws-refuses-is-refused-with-invalidblockdevicemapping), and
+`NoDevice` leaves it out. A request's mapping at a device the AMI does not name is added
+beside them. The bundled AMIs carry no mapping, so a launch from one gets its root alone.
+
+Root devices are recognized **by the AMI's root device name**, so a mapping at `/dev/sda1`
+on an AMI whose root is `/dev/xvda` adds a data volume, whose `DeleteOnTermination` defaults
+to `false`, beside the synthesized root. To configure the root, name the device
+`DescribeImages` reports. An AMI that records no root device — one `RegisterImage` was sent
+no `RootDeviceName` for — has nothing to compare a mapping against, so either spelling AWS's
+device-naming reference gives for the HVM root ("Differs by AMI — `/dev/sda1` or
+`/dev/xvda`") configures its root, and a synthesized root sits at `/dev/sda1`, the device
+`DescribeImages` reports for it.
+
+The instance reports that device as `rootDeviceName`, with `rootDeviceType` `ebs`, and
+`DescribeInstanceAttribute` reads `rootDeviceName` back; both answer the `root-device-name`
+and `root-device-type` filters. `rootDeviceType` is `ebs` even for an AMI registered as
+`instance-store`, because every launch attaches an EBS root volume. `CreateImage`'s AMI takes
+the instance's `rootDeviceName`, and `CreateImage` and `CreateSnapshots` find the root volume
+at it. An instance record written before #1786 carries no root device, renders neither member,
+and is matched by either spelling.
+
+**Volume IDs replay.** A launch draws, in order, one volume ID per mapping that creates a
+volume and then one for a root when no mapping names `/dev/sda1` or `/dev/xvda`. Every other
+volume — the AMI's own devices, and a root that a mapping at the other spelling did not
+configure — takes its ID from a separate stream, so a recorded launch replays to the same
+instance, interface and volume IDs.
 
 `DeleteOnTermination` defaults to **`true` for the root volume and `false` for a
 data volume**, and that split is substrate's resolution of a conflict between two
@@ -2472,7 +2502,8 @@ AWS provider's `aws_instance` `root_block_device { encrypted = true }` sends.
   when no EBS entry names it: an AMI whose mapping holds only instance store or `NoDevice`
   entries still has a root volume. The root device is `RootDeviceName`, else `/dev/sda1`, as
   [DescribeImages reports](#an-ami-reports-its-architecture-platform-and-root-device) it. A
-  size is the device's, else its snapshot's, else 8 GiB.
+  size is the device's, else its snapshot's, else 8 GiB. A device the request does not name is
+  launched as the AMI states it — see [Launch-time storage](#launch-time-storage).
 - **No snapshot is recorded on the volume**, just as none is recorded on a synthesized root
   volume.
 
@@ -3223,7 +3254,7 @@ nothing could observe it, so a consumer could not assert that the user data thei
 intended reached the instance — including the value a
 [launch template supplied](#a-launch-template-merges-with-the-request-field-by-field).
 
-Nine attributes are readable, being the ones that correspond to state substrate holds:
+Ten attributes are readable, being the ones that correspond to state substrate holds:
 
 | `Attribute` | Reports |
 |---|---|
@@ -3236,6 +3267,7 @@ Nine attributes are readable, being the ones that correspond to state substrate 
 | `sourceDestCheck` | `true` or `false`, being the instance's **primary network interface's** attribute: `ModifyInstanceAttribute` writes it to that interface, `ModifyNetworkInterfaceAttribute` on the interface changes what the instance reports, and an interface never modified reports `true` |
 | `groupSet` | `groupSet>item` with `groupId`/`groupName`, the same shape [`DescribeInstances` reports](#security-groups-on-an-instance) |
 | `blockDeviceMapping` | `blockDeviceMapping>item`, the same set [an instance reports](#an-instance-reports-its-own-block-devices) |
+| `rootDeviceName` | The device the root volume was launched at — see [Launch-time storage](#launch-time-storage); present but empty for a record that carries none |
 
 Scalar values are **wrapped in a `<value>` element**, which all three of the
 reference's worked examples show and which matches the `AttributeValue` type the
@@ -3262,7 +3294,7 @@ as [everywhere else](#explicit-resource-ids).
 ### Unmodelled attributes are refused, not defaulted
 
 Every other name in the documented valid-values list — `kernel`, `ramdisk`,
-`productCodes`, `rootDeviceName`, `sriovNetSupport`, `enaSupport`,
+`productCodes`, `sriovNetSupport`, `enaSupport`,
 `enclaveOptions` — is rejected:
 
 ```
@@ -4382,7 +4414,8 @@ Each entry's root device name is **substrate's reading**, not AWS's published te
 device naming reference says only "Differs by AMI — `/dev/sda1` or `/dev/xvda`" and publishes
 no per-AMI table, so the split above follows each publisher's own convention: Amazon Linux
 and the ECS-optimized AMIs use `/dev/xvda`, Windows and Canonical's Ubuntu images use
-`/dev/sda1`. The launch path still accepts either spelling as a root device, as it did before.
+`/dev/sda1`. A launch puts the root volume at this device, and only a mapping naming it
+configures the root — see [Launch-time storage](#launch-time-storage).
 
 Two places where AWS contradicts itself, and the side substrate took:
 
@@ -4396,8 +4429,9 @@ Two places where AWS contradicts itself, and the side substrate took:
   long ones. Substrate follows the type page, which is the spelling it already used for the
   owner.
 
-`CreateImage` inherits `architecture`, `platform`, `platformDetails`, `usageOperation`,
-`virtualizationType` and `rootDeviceName` from the AMI its source instance runs, rather than
+`CreateImage` inherits `architecture`, `platform`, `platformDetails`, `usageOperation`
+and `virtualizationType` from the AMI its source instance runs, and `rootDeviceName` from the
+instance itself, which reports its AMI's, rather than
 leaving them empty: an AMI made from an arm64 Amazon Linux instance runs arm64 Amazon Linux,
 and reporting nothing while its parent reported `arm64` would be two of substrate's own
 answers disagreeing about one lineage. What it does **not** inherit is ownership —
@@ -4600,7 +4634,7 @@ table says which.
 |---|---|
 | `InstanceSpecification.InstanceId` | Required; absent is `MissingParameter`. Resolved against state, so an absent instance is `InvalidInstanceID.NotFound` rather than an empty `snapshotSet` — an empty set is the true answer for an instance with nothing left to snapshot, and a consumer's wait loop turns on the difference |
 | Order | `snapshotSet` is ordered by device name. State keys come back in map order, so anything else would answer differently on each run and `snapshotSet[0]` would be a coin toss |
-| `ExcludeBootVolume` | Drops the volume attached at a root device name |
+| `ExcludeBootVolume` | Drops the volume attached at the instance's `rootDeviceName`, or at either root spelling for an instance record that carries none |
 | `ExcludeDataVolumeId.N` | Singular member, indexed — not a plural. Up to 40 per request, per AWS; a 41st is `InvalidParameterValue`. An ID that is not attached excludes nothing, which is what the parameter asks for |
 | The root volume named in `ExcludeDataVolumeId.N` | Refused, naming `ExcludeBootVolume`. AWS: "If you specify the ID of the root volume, the request fails. To exclude the root volume, use `ExcludeBootVolume`." The code is substrate's; AWS says only that the request fails |
 | `CopyTagsFromSource` | Valid value `volume`, and any other value is refused rather than treated as "do not copy". Each snapshot inherits **its own** source volume's tags |

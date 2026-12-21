@@ -1008,7 +1008,8 @@ func (p *EC2Plugin) launchInstancesLocked(
 	// countdown advances in one place, so observing here would spend one of a test's
 	// seeded observations per mapping — see [ec2CheckMappingSnapshot].
 	resolveSnapshot := p.ec2SnapshotResolver(reqCtx)
-	blockDeviceMappings = ec2InheritImageDevices(blockDeviceMappings, launchedImage, resolveSnapshot)
+	imageDevices := ec2ImageDevicesFor(launchedImage, resolveSnapshot)
+	blockDeviceMappings = ec2InheritImageDevices(blockDeviceMappings, imageDevices)
 	if awsErr := ec2CheckBlockDeviceMappings(blockDeviceMappings, resolveSnapshot, p.peekSnapshotStatus); awsErr != nil {
 		return nil, "", nil, awsErr
 	}
@@ -1187,6 +1188,9 @@ func (p *EC2Plugin) launchInstancesLocked(
 			// The image's architecture, which is what API_Instance reports (#1525); an image
 			// that states none falls back to the type's — see [ec2InstanceArchitecture].
 			Architecture: launchedImage.Architecture,
+
+			// The device the root volume is launched at, the AMI's own root device (#1786).
+			RootDeviceName: imageDevices.rootFor(blockDeviceMappings),
 		}
 		if inst.Architecture == "" {
 			inst.Architecture = ec2InstanceTypeArchitecture(instanceType)
@@ -1261,7 +1265,7 @@ func (p *EC2Plugin) launchInstancesLocked(
 		// Materialize this instance's volumes, after the instance so they can carry
 		// its ID and its zone. Each instance of a multi-count launch gets its own
 		// volumes with their own IDs — two instances cannot share one EBS volume.
-		if err := p.ec2CreateLaunchVolumes(reqCtx.IDs, &inst, blockDeviceMappings, volumeTags, now); err != nil {
+		if err := p.ec2CreateLaunchVolumes(reqCtx.IDs, &inst, blockDeviceMappings, imageDevices, volumeTags, now); err != nil {
 			return nil, "", nil, err
 		}
 		instances = append(instances, inst)
@@ -1352,13 +1356,18 @@ type ec2IAMInstanceProfileItem struct {
 // describe that followed reported it. One shared type and one builder
 // ([EC2Plugin.ec2InstanceItemFor]) mean the two responses cannot disagree about an
 // instance again.
+//
+// Each element is named by its member's locationName in the vendored EC2 model, the name an
+// SDK's parser reads, which is not always the member name: PublicIpAddress is ipAddress
+// (#1776). TestEC2InstanceItem_ElementNamesAreModelMembers walks this type against the
+// model, so a misnamed element fails a test rather than going silently unread by every SDK.
 type ec2InstanceItem struct {
 	InstanceID         string                     `xml:"instanceId"`
 	ImageID            string                     `xml:"imageId"`
 	InstanceType       string                     `xml:"instanceType"`
 	LaunchTime         string                     `xml:"launchTime"`
 	PrivateIPAddress   string                     `xml:"privateIpAddress"`
-	PublicIPAddress    string                     `xml:"publicIpAddress,omitempty"`
+	PublicIPAddress    string                     `xml:"ipAddress,omitempty"`
 	PublicDNSName      string                     `xml:"dnsName,omitempty"`
 	PrivateDNSName     string                     `xml:"privateDnsName,omitempty"`
 	SubnetID           string                     `xml:"subnetId"`
@@ -1374,6 +1383,14 @@ type ec2InstanceItem struct {
 	// whose image stated none and whose type the catalog does not carry; see
 	// [ec2InstanceArchitecture].
 	Architecture string `xml:"architecture,omitempty"`
+
+	// RootDeviceType and RootDeviceName are Instance's rootDeviceType and rootDeviceName (#1786),
+	// in the order AWS's DescribeInstances sample places them after architecture: "ebs", and the
+	// device the root volume was launched at ([EC2Instance.RootDeviceName]). Every launch attaches
+	// an EBS root volume, so the type is "ebs" even for an AMI registered as instance-store backed.
+	// Both are omitted for a record that carries no root device name.
+	RootDeviceType string `xml:"rootDeviceType,omitempty"`
+	RootDeviceName string `xml:"rootDeviceName,omitempty"`
 
 	// ClientToken, EbsOptimized and SourceDestCheck are Instance's clientToken, ebsOptimized and
 	// sourceDestCheck (#1758, #1738). clientToken is omitted for an instance launched with no
@@ -1448,6 +1465,8 @@ func (p *EC2Plugin) ec2InstanceItemFor(
 		},
 		Groups:              p.ec2GroupItems(reqCtx, ec2InstanceGroups(inst, interfaces)),
 		Architecture:        ec2InstanceArchitecture(inst),
+		RootDeviceType:      ec2InstanceRootDeviceType(inst),
+		RootDeviceName:      inst.RootDeviceName,
 		ClientToken:         inst.ClientToken,
 		EbsOptimized:        inst.EbsOptimized,
 		SourceDestCheck:     ec2InstanceSourceDestCheck(inst, interfaces),
@@ -1641,6 +1660,18 @@ func ec2InstanceMatchesFilter(inst EC2Instance, idx *ec2InterfaceIndex, name str
 		return ec2FilterAccepts(values, strconv.FormatBool(inst.EbsOptimized))
 	case "source-dest-check":
 		return ec2FilterAccepts(values, strconv.FormatBool(ec2InstanceSourceDestCheck(inst, idx)))
+	case "ip-address":
+		// "The public IPv4 address of the instance", the ipAddress the item renders (#1776): an
+		// instance with none matches no value.
+		return inst.PublicIPAddress != "" && ec2FilterAccepts(values, inst.PublicIPAddress)
+	case "root-device-name", "root-device-type":
+		// The members the item renders (#1786); a record carrying no root device renders
+		// neither and matches no value.
+		got := inst.RootDeviceName
+		if name == "root-device-type" {
+			got = ec2InstanceRootDeviceType(inst)
+		}
+		return got != "" && ec2FilterAccepts(values, got)
 	case "tag-key":
 		// Instance has a tag with any of the requested keys (any value).
 		for _, t := range inst.Tags {
@@ -5028,7 +5059,8 @@ func (p *EC2Plugin) createImage(reqCtx *RequestContext, req *AWSRequest) (*AWSRe
 	//
 	// The size and the source volume are read from the instance's own root volume rather
 	// than a constant; see [EC2Plugin.ec2InstanceRootVolume] for why (#689).
-	rootVolumeID, rootVolumeSize, err := p.ec2InstanceRootVolume(reqCtx, instanceID)
+	source := p.ec2SourceInstance(reqCtx, instanceID)
+	rootVolumeID, rootVolumeSize, err := p.ec2InstanceRootVolume(reqCtx, source)
 	if err != nil {
 		return nil, err
 	}
@@ -5077,14 +5109,19 @@ func (p *EC2Plugin) createImage(reqCtx *RequestContext, req *AWSRequest) (*AWSRe
 	// PublicSsmParameterName and Public are not: the new AMI belongs to the caller's
 	// account, no public parameter names it, and nothing has granted it public launch
 	// permissions. RootDeviceType is "ebs" because this path always materializes a snapshot.
-	img.RootDeviceType = "ebs"
-	if parent, ok := p.ec2InstanceSourceImage(reqCtx, instanceID); ok {
+	// The root device name is the one the instance's root volume was launched at (#1786), which
+	// is its AMI's; a record that carries none takes its AMI's.
+	img.RootDeviceType = ec2RootDeviceTypeEBS
+	if parent, ok := p.ec2InstanceSourceImage(reqCtx, source); ok {
 		img.Architecture = parent.Architecture
 		img.Platform = parent.Platform
 		img.PlatformDetails = parent.PlatformDetails
 		img.UsageOperation = parent.UsageOperation
 		img.VirtualizationType = parent.VirtualizationType
 		img.RootDeviceName = parent.RootDeviceName
+	}
+	if source.RootDeviceName != "" {
+		img.RootDeviceName = source.RootDeviceName
 	}
 	data, err := json.Marshal(img)
 	if err != nil {

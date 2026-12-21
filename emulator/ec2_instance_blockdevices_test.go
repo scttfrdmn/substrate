@@ -145,7 +145,7 @@ func TestEC2_InstanceBlockDeviceMapping_RunInstances(t *testing.T) {
 
 	mappings := parsed.Instances[0].Mappings
 	require.Len(t, mappings, 2, "the data volume plus the synthesized root")
-	assert.Equal(t, []string{"/dev/sda1", "/dev/sdf"}, instanceBDMDevices(mappings))
+	assert.Equal(t, []string{"/dev/sdf", "/dev/xvda"}, instanceBDMDevices(mappings))
 	for _, m := range mappings {
 		assert.NotEmpty(t, m.Ebs.VolumeID, "device %s", m.DeviceName)
 	}
@@ -187,7 +187,7 @@ func TestEC2_InstanceBlockDeviceMapping_Attribute(t *testing.T) {
 	require.NoError(t, xml.Unmarshal(body, &parsed), string(body))
 	assert.Equal(t, ids[0], parsed.InstanceID)
 	require.Len(t, parsed.Mappings, 2)
-	assert.Equal(t, []string{"/dev/sda1", "/dev/sdf"}, instanceBDMDevices(parsed.Mappings))
+	assert.Equal(t, []string{"/dev/sdf", "/dev/xvda"}, instanceBDMDevices(parsed.Mappings))
 	assert.Nil(t, parsed.UserData, "userData must not appear in a blockDeviceMapping response")
 	assert.Nil(t, parsed.InstanceType)
 	assert.Nil(t, parsed.Groups, "groupSet's element must stay absent")
@@ -211,7 +211,7 @@ func TestEC2_InstanceBlockDeviceMapping_InstanceStoreAndNoDevice(t *testing.T) {
 	})
 
 	mappings := instanceBDMDescribeInstances(t, ts, ids[0])
-	assert.Equal(t, []string{"/dev/sda1"}, instanceBDMDevices(mappings),
+	assert.Equal(t, []string{"/dev/xvda"}, instanceBDMDevices(mappings),
 		"only the synthesized root is an EBS volume")
 }
 
@@ -238,7 +238,7 @@ func TestEC2_InstanceBlockDeviceMapping_TracksAttachments(t *testing.T) {
 	require.NoError(t, xml.Unmarshal(cvBody, &created))
 	require.NotEmpty(t, created.VolumeID)
 
-	assert.Equal(t, []string{"/dev/sda1"},
+	assert.Equal(t, []string{"/dev/xvda"},
 		instanceBDMDevices(instanceBDMDescribeInstances(t, ts, ids[0])),
 		"a volume that exists but is not attached is not the instance's device")
 
@@ -253,7 +253,7 @@ func TestEC2_InstanceBlockDeviceMapping_TracksAttachments(t *testing.T) {
 
 	afterAttach := instanceBDMDescribeInstances(t, ts, ids[0])
 	require.Len(t, afterAttach, 2)
-	assert.Equal(t, []string{"/dev/sda1", "/dev/sdh"}, instanceBDMDevices(afterAttach))
+	assert.Equal(t, []string{"/dev/sdh", "/dev/xvda"}, instanceBDMDevices(afterAttach))
 	var attachedItem instanceBDM
 	for _, m := range afterAttach {
 		if m.DeviceName == "/dev/sdh" {
@@ -271,7 +271,7 @@ func TestEC2_InstanceBlockDeviceMapping_TracksAttachments(t *testing.T) {
 	require.Equal(t, http.StatusOK, detResp.StatusCode)
 	require.NoError(t, detResp.Body.Close())
 
-	assert.Equal(t, []string{"/dev/sda1"},
+	assert.Equal(t, []string{"/dev/xvda"},
 		instanceBDMDevices(instanceBDMDescribeInstances(t, ts, ids[0])),
 		"a detached volume stops appearing")
 }

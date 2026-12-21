@@ -226,6 +226,7 @@ func TestTerraformJourney(t *testing.T) {
 
 		assertTerraformOutputs(t, run("output", "-json").stdout)
 		assertTerraformResources(t, ts)
+		assertTerraformInstanceRoot(t, run("show", "-json").stdout)
 
 		run("destroy", "-input=false", "-auto-approve", parallelism)
 		if left := strings.TrimSpace(run("state", "list").stdout); left != "" {
@@ -328,6 +329,49 @@ func assertTerraformResources(t *testing.T, ts *emulator.TestServer) {
 	if status != 200 || !strings.Contains(body, "<destinationPrefixListId>pl-") {
 		t.Errorf("DescribeRouteTables: no route to the endpoint: %d %s", status, body)
 	}
+}
+
+// assertTerraformInstanceRoot checks that the provider read the instance's root volume as its
+// root_block_device, which it matches by the instance's rootDeviceName (#1786), and not as an
+// ebs_block_device.
+func assertTerraformInstanceRoot(t *testing.T, raw string) {
+	t.Helper()
+	type blockDevice struct {
+		DeviceName string `json:"device_name"`
+		VolumeID   string `json:"volume_id"`
+		Encrypted  bool   `json:"encrypted"`
+	}
+	var state struct {
+		Values struct {
+			RootModule struct {
+				Resources []struct {
+					Address string `json:"address"`
+					Values  struct {
+						RootBlockDevice []blockDevice `json:"root_block_device"`
+						EBSBlockDevice  []blockDevice `json:"ebs_block_device"`
+					} `json:"values"`
+				} `json:"resources"`
+			} `json:"root_module"`
+		} `json:"values"`
+	}
+	if err := json.Unmarshal([]byte(raw), &state); err != nil {
+		t.Fatalf("decode state: %v", err)
+	}
+	for _, r := range state.Values.RootModule.Resources {
+		if r.Address != "aws_instance.app" {
+			continue
+		}
+		root := r.Values.RootBlockDevice
+		if len(root) != 1 || !strings.HasPrefix(root[0].VolumeID, "vol-") ||
+			root[0].DeviceName != "/dev/xvda" || !root[0].Encrypted {
+			t.Errorf("aws_instance.app root_block_device = %+v, want one encrypted vol- at /dev/xvda", root)
+		}
+		if ebs := r.Values.EBSBlockDevice; len(ebs) != 0 {
+			t.Errorf("aws_instance.app ebs_block_device = %+v, want none", ebs)
+		}
+		return
+	}
+	t.Errorf("state has no aws_instance.app")
 }
 
 // ec2Query sends one EC2 Query request, form-encoded, and returns the status and body.

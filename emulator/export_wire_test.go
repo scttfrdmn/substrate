@@ -1,5 +1,14 @@
 package emulator
 
+import "reflect"
+
+// EC2InstanceItemTypeForTest returns the type RunInstances and DescribeInstances render an
+// instance as, for the output-shape conformance check (#1776).
+func EC2InstanceItemTypeForTest() reflect.Type { return reflect.TypeFor[ec2InstanceItem]() }
+
+// EC2ReservationItemTypeForTest returns the type DescribeInstances renders a reservation as.
+func EC2ReservationItemTypeForTest() reflect.Type { return reflect.TypeFor[ec2ReservationItem]() }
+
 // WireFailurePathsForTest walks req against its operation's input shape, whether or not
 // [validatedServices] lists the service, with enum and pattern checks on, and returns each
 // failure's path in order. It is nil when the tables do not cover the operation or the

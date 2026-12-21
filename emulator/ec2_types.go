@@ -169,6 +169,14 @@ type EC2Instance struct {
 	// back empty and is described with its instance type's; see [ec2InstanceArchitecture].
 	Architecture string `json:"architecture,omitempty"`
 
+	// RootDeviceName is the device the instance's root volume was launched at, which Instance
+	// reports as rootDeviceName, "The device name of the root device volume (for example,
+	// /dev/sda1)" (#1786): the AMI's own root device, or the device a launch from an AMI that
+	// records none configured as its root; see [ec2ImageDevices.rootFor].
+	// A record written before #1786 carries no root device name, and renders neither
+	// rootDeviceName nor rootDeviceType.
+	RootDeviceName string `json:"root_device_name,omitempty"`
+
 	// PlacementGroupName and PlacementGroupID are the placement group the launch named by
 	// Placement.GroupName or Placement.GroupId, resolved to both (#1193). Empty for a launch that
 	// named none, and for an instance from an event log predating the fields.

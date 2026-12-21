@@ -140,9 +140,8 @@ func TestEC2_BlockDeviceMapping_ReportedRepro(t *testing.T) {
 }
 
 // TestEC2_BlockDeviceMapping_ImplicitRootVolume pins that a launch naming no mapping
-// still produces a volume. A real instance always has a root volume, and
-// DescribeImages already reports an 8 GiB /dev/sda1 mapping for every AMI substrate
-// serves, so producing none left the two disagreeing about one instance.
+// still produces a volume. A real instance always has a root volume, and it sits at
+// the AMI's root device (#1786): /dev/xvda for the bundled Amazon Linux image.
 func TestEC2_BlockDeviceMapping_ImplicitRootVolume(t *testing.T) {
 	ts := newEC2TestServer(t)
 	ids := bdmRunInstances(t, ts, nil)
@@ -154,7 +153,7 @@ func TestEC2_BlockDeviceMapping_ImplicitRootVolume(t *testing.T) {
 	require.Len(t, vols, 1)
 	assert.Equal(t, 8, vols[0].Size)
 	assert.Equal(t, "gp2", vols[0].VolumeType)
-	assert.Equal(t, "/dev/sda1", vols[0].bdmDevice())
+	assert.Equal(t, "/dev/xvda", vols[0].bdmDevice())
 	// The volume shares the instance's zone, since an attachment across zones is a
 	// state real EC2 cannot reach.
 	assert.Equal(t, "us-east-1a", vols[0].AvailabilityZone)
@@ -179,9 +178,9 @@ func TestEC2_BlockDeviceMapping_DataVolumeAlongsideRoot(t *testing.T) {
 	})
 	require.Len(t, vols, 2, "the data volume plus a synthesized root")
 
-	// Sorted by device: /dev/sda1 before /dev/sdf.
-	root, data := vols[0], vols[1]
-	assert.Equal(t, "/dev/sda1", root.bdmDevice())
+	// Sorted by device: /dev/sdf before /dev/xvda, the AMI's root device.
+	data, root := vols[0], vols[1]
+	assert.Equal(t, "/dev/xvda", root.bdmDevice())
 	assert.Equal(t, 8, root.Size)
 
 	assert.Equal(t, "/dev/sdf", data.bdmDevice())
@@ -205,18 +204,19 @@ func TestEC2_BlockDeviceMapping_TerminationHonorsDeleteOnTermination(t *testing.
 		// The root deletes by default; the data volume preserves explicitly, which
 		// since #675 is also its default — this case is about honoring the explicit
 		// value, so it keeps stating it.
-		"BlockDeviceMapping.1.DeviceName":              "/dev/sda1",
+		"BlockDeviceMapping.1.DeviceName":              "/dev/xvda",
 		"BlockDeviceMapping.1.Ebs.VolumeSize":          "30",
 		"BlockDeviceMapping.2.DeviceName":              "/dev/sdf",
 		"BlockDeviceMapping.2.Ebs.VolumeSize":          "40",
 		"BlockDeviceMapping.2.Ebs.DeleteOnTermination": "false",
 	})
 
+	// Sorted by device: /dev/sdf before /dev/xvda.
 	before := bdmDescribeVolumes(t, ts, nil)
 	require.Len(t, before, 2)
-	assert.True(t, before[0].Attachments[0].DeleteOnTermination, "/dev/sda1")
-	assert.False(t, before[1].Attachments[0].DeleteOnTermination, "/dev/sdf")
-	preservedID := before[1].VolumeID
+	assert.False(t, before[0].Attachments[0].DeleteOnTermination, "/dev/sdf")
+	assert.True(t, before[1].Attachments[0].DeleteOnTermination, "/dev/xvda")
+	preservedID := before[0].VolumeID
 
 	termResp := ec2Request(t, ts, map[string]string{
 		"Action":       "TerminateInstances",
@@ -252,20 +252,21 @@ func TestEC2_BlockDeviceMapping_DataVolumeDefaultPreserves(t *testing.T) {
 	ids := bdmRunInstances(t, ts, map[string]string{
 		// No DeleteOnTermination on either mapping: both take the default, and the
 		// two defaults differ.
-		"BlockDeviceMapping.1.DeviceName":     "/dev/sda1",
+		"BlockDeviceMapping.1.DeviceName":     "/dev/xvda",
 		"BlockDeviceMapping.1.Ebs.VolumeSize": "30",
 		"BlockDeviceMapping.2.DeviceName":     "/dev/sdf",
 		"BlockDeviceMapping.2.Ebs.VolumeSize": "40",
 	})
 	require.Len(t, ids, 1)
 
+	// Sorted by device: /dev/sdf before /dev/xvda.
 	before := bdmDescribeVolumes(t, ts, nil)
 	require.Len(t, before, 2)
-	assert.True(t, before[0].Attachments[0].DeleteOnTermination,
+	assert.True(t, before[1].Attachments[0].DeleteOnTermination,
 		"the root volume is deleted on termination — both AWS pages agree")
-	assert.False(t, before[1].Attachments[0].DeleteOnTermination,
+	assert.False(t, before[0].Attachments[0].DeleteOnTermination,
 		"a data volume with no explicit value is preserved (#675)")
-	dataVolumeID := before[1].VolumeID
+	dataVolumeID := before[0].VolumeID
 
 	termResp := ec2Request(t, ts, map[string]string{
 		"Action":       "TerminateInstances",
@@ -301,7 +302,7 @@ func TestEC2_BlockDeviceMapping_NoDeviceAndInstanceStore(t *testing.T) {
 		"Filter.1.Value.1": ids[0],
 	})
 	require.Len(t, vols, 1)
-	assert.Equal(t, "/dev/sda1", vols[0].bdmDevice())
+	assert.Equal(t, "/dev/xvda", vols[0].bdmDevice())
 }
 
 // TestEC2_BlockDeviceMapping_PerInstanceIsolation covers a multi-count launch. Two

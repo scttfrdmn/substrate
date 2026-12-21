@@ -26,7 +26,7 @@ type niInstance struct {
 	InstanceID       string `xml:"instanceId"`
 	SubnetID         string `xml:"subnetId"`
 	PrivateIPAddress string `xml:"privateIpAddress"`
-	PublicIPAddress  string `xml:"publicIpAddress"`
+	PublicIPAddress  string `xml:"ipAddress"`
 	Groups           []struct {
 		GroupID string `xml:"groupId"`
 	} `xml:"groupSet>item"`

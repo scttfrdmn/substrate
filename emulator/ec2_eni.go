@@ -144,8 +144,9 @@ func (r *EC2NetworkInterfaceRecord) detach() {
 // and NetworkInterface in DescribeNetworkInterfaces and CreateNetworkInterface.
 //
 // One type for both shapes, as [ec2GroupItem] is one type for every groupSet, so the responses
-// cannot drift apart. availabilityZone, requesterManaged and tagSet are NetworkInterface members
-// only and are left empty for an instance's set; see [EC2Plugin.ec2NetworkInterfaceItemFor].
+// cannot drift apart. availabilityZone, requesterId, requesterManaged and tagSet are
+// NetworkInterface members only and are left empty for an instance's set; see
+// [EC2Plugin.ec2NetworkInterfaceItemFor].
 type ec2NetworkInterfaceItem struct {
 	NetworkInterfaceID string                    `xml:"networkInterfaceId"`
 	SubnetID           string                    `xml:"subnetId,omitempty"`

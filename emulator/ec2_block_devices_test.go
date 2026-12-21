@@ -353,3 +353,171 @@ func TestEC2LaunchVolumes_CarriesPerformanceMembers(t *testing.T) {
 	assert.True(t, vols[0].Encrypted)
 	assert.Equal(t, "snap-abc", vols[0].SnapshotID)
 }
+
+// TestEC2LaunchVolumes_FromTheAMI covers #1786: a launch creates the AMI's own EBS devices,
+// merged with the request's mappings, and its root volume sits at the AMI's root device.
+//
+// The AMI rows follow the user guide's instance-block-device-mapping example: an AMI holding a
+// root, a /dev/sdh from a snapshot, a /dev/sdj and an instance store device, and a launch mapping
+// that overrides one device by naming it, suppresses another with NoDevice, and adds its own.
+func TestEC2LaunchVolumes_FromTheAMI(t *testing.T) {
+	t.Parallel()
+	type wantVol struct {
+		device              string
+		size                int
+		volumeType          string
+		deleteOnTermination bool
+		encrypted           bool
+	}
+	amazonLinux := emulator.EC2Image{RootDeviceName: "/dev/xvda"}
+	snapshots := []emulator.EC2Snapshot{
+		{SnapshotID: "snap-0000000000000001a", VolumeSize: 30},
+		{SnapshotID: "snap-0000000000000002b", VolumeSize: 12, Encrypted: true},
+	}
+	withDevices := emulator.EC2Image{
+		RootDeviceName: "/dev/sda1",
+		SnapshotID:     "snap-0000000000000001a",
+		BlockDeviceMappings: []emulator.EC2BlockDeviceMapping{
+			{DeviceName: "/dev/sda1", SnapshotID: "snap-0000000000000001a"},
+			{DeviceName: "/dev/sdh", SnapshotID: "snap-0000000000000002b", VolumeType: "gp3", DeleteOnTermination: "true"},
+			{DeviceName: "/dev/sdj", VolumeSize: 100},
+			{DeviceName: "/dev/sdb", VirtualName: "ephemeral0"},
+			{DeviceName: "/dev/sdk", NoDevice: true},
+		},
+	}
+	tests := []struct {
+		name     string
+		img      emulator.EC2Image
+		mappings []emulator.EC2BlockDeviceMapping
+		want     []wantVol
+		root     string
+	}{
+		{
+			name: "the root sits at the AMI's root device",
+			img:  amazonLinux,
+			want: []wantVol{{"/dev/xvda", 8, "gp2", true, false}},
+			root: "/dev/xvda",
+		},
+		{
+			name:     "a mapping at the AMI's root device configures it",
+			img:      amazonLinux,
+			mappings: []emulator.EC2BlockDeviceMapping{{DeviceName: "/dev/xvda", VolumeSize: 60}},
+			want:     []wantVol{{"/dev/xvda", 60, "gp2", true, false}},
+			root:     "/dev/xvda",
+		},
+		{
+			// The other spelling is another device on an AMI that names its root: the guide's
+			// example overrides the root by naming the AMI's own root device.
+			name:     "a mapping at the other spelling adds a data volume",
+			img:      amazonLinux,
+			mappings: []emulator.EC2BlockDeviceMapping{{DeviceName: "/dev/sda1", VolumeSize: 30}},
+			want: []wantVol{
+				{"/dev/sda1", 30, "gp2", false, false},
+				{"/dev/xvda", 8, "gp2", true, false},
+			},
+			root: "/dev/xvda",
+		},
+		{
+			name:     "a mapping naming no device is the root",
+			img:      amazonLinux,
+			mappings: []emulator.EC2BlockDeviceMapping{{VolumeSize: 25}},
+			want:     []wantVol{{"/dev/xvda", 25, "gp2", true, false}},
+			root:     "/dev/xvda",
+		},
+		{
+			name: "the AMI's EBS devices are launched as it states them",
+			img:  withDevices,
+			want: []wantVol{
+				{"/dev/sda1", 30, "gp2", true, false},
+				{"/dev/sdh", 12, "gp3", true, true},
+				{"/dev/sdj", 100, "gp2", false, false},
+			},
+			root: "/dev/sda1",
+		},
+		{
+			name: "an override keeps the device's configuration, NoDevice suppresses one, a new one is added",
+			img:  withDevices,
+			mappings: []emulator.EC2BlockDeviceMapping{
+				{DeviceName: "/dev/sdh", VolumeSize: 300, VolumeSizeRaw: "300"},
+				{DeviceName: "/dev/sdj", NoDevice: true},
+				{DeviceName: "/dev/sdf", VolumeSize: 5},
+			},
+			want: []wantVol{
+				{"/dev/sdh", 300, "gp3", true, true},
+				{"/dev/sdf", 5, "gp2", false, false},
+				{"/dev/sda1", 30, "gp2", true, false},
+			},
+			root: "/dev/sda1",
+		},
+		{
+			name: "an instance store mapping replaces the AMI's EBS device",
+			img:  withDevices,
+			mappings: []emulator.EC2BlockDeviceMapping{
+				{DeviceName: "/dev/sdh", VirtualName: "ephemeral1"},
+				{DeviceName: "/dev/sdj", VirtualName: "ephemeral2"},
+			},
+			want: []wantVol{{"/dev/sda1", 30, "gp2", true, false}},
+			root: "/dev/sda1",
+		},
+		{
+			name:     "an AMI's root under another name",
+			img:      emulator.EC2Image{RootDeviceName: "/dev/sda"},
+			mappings: []emulator.EC2BlockDeviceMapping{{DeviceName: "/dev/sda", VolumeSize: 20}},
+			want:     []wantVol{{"/dev/sda", 20, "gp2", true, false}},
+			root:     "/dev/sda",
+		},
+		{
+			// An AMI that records no root device has nothing to compare against, so either
+			// spelling configures its root.
+			name:     "an AMI recording no root device takes either spelling",
+			img:      emulator.EC2Image{},
+			mappings: []emulator.EC2BlockDeviceMapping{{DeviceName: "/dev/xvda", VolumeSize: 60}},
+			want:     []wantVol{{"/dev/xvda", 60, "gp2", true, false}},
+			root:     "/dev/xvda",
+		},
+		{
+			name: "an AMI recording no root device keeps its mapping's root spelling as the root",
+			img: emulator.EC2Image{BlockDeviceMappings: []emulator.EC2BlockDeviceMapping{
+				{DeviceName: "/dev/xvda", VolumeSize: 16},
+				{DeviceName: "/dev/sdh", VolumeSize: 4},
+			}},
+			want: []wantVol{
+				{"/dev/sda1", 8, "gp2", true, false},
+				{"/dev/sdh", 4, "gp2", false, false},
+			},
+			root: "/dev/sda1",
+		},
+		{
+			name: "a device named twice in the AMI's mapping is its later entry",
+			img: emulator.EC2Image{RootDeviceName: "/dev/xvda", BlockDeviceMappings: []emulator.EC2BlockDeviceMapping{
+				{DeviceName: "/dev/sdh", VolumeSize: 4},
+				{DeviceName: "/dev/sdh", VolumeSize: 9},
+			}},
+			want: []wantVol{
+				{"/dev/xvda", 8, "gp2", true, false},
+				{"/dev/sdh", 9, "gp2", false, false},
+			},
+			root: "/dev/xvda",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			vols, root := emulator.LaunchVolumesAndRootForTest("i-abc", "us-east-1a", tt.img, snapshots, tt.mappings)
+			assert.Equal(t, tt.root, root, "the root device the instance records")
+			require.Len(t, vols, len(tt.want))
+			ids := map[string]bool{}
+			for i, want := range tt.want {
+				require.Len(t, vols[i].Attachments, 1, "volume %d", i)
+				assert.Equal(t, want.device, vols[i].Attachments[0].Device, "volume %d", i)
+				assert.Equal(t, want.size, vols[i].Size, want.device)
+				assert.Equal(t, want.volumeType, vols[i].VolumeType, want.device)
+				assert.Equal(t, want.deleteOnTermination, vols[i].Attachments[0].DeleteOnTermination, want.device)
+				assert.Equal(t, want.encrypted, vols[i].Encrypted, want.device)
+				assert.Empty(t, vols[i].SnapshotID, "a volume taken from the AMI's mapping records no snapshot")
+				assert.False(t, ids[vols[i].VolumeID], "duplicate volume ID")
+				ids[vols[i].VolumeID] = true
+			}
+		})
+	}
+}

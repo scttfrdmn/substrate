@@ -152,7 +152,7 @@ func ec2FilterLimitError(detail string) *AWSError {
 // ec2InstanceFilterSpec is DescribeInstances' filter set, from
 // https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_DescribeInstances.html.
 //
-// The widest set of the ten, at 136 names. Substrate evaluates seventeen of them plus
+// The widest set of the ten, at 136 names. Substrate evaluates twenty of them plus
 // tag:<key>; the rest describe instance members it does not model.
 func ec2InstanceFilterSpec() ec2FilterSpec {
 	return ec2FilterSpec{
@@ -162,7 +162,7 @@ func ec2InstanceFilterSpec() ec2FilterSpec {
 			"instance-state-name", "instance-type", "key-name", "subnet-id", "tag-key",
 			"vpc-id", "instance-lifecycle", "spot-instance-request-id",
 			"architecture", "placement-group-name", "client-token", "ebs-optimized",
-			"source-dest-check",
+			"source-dest-check", "ip-address", "root-device-name", "root-device-type",
 		},
 		accepted: []string{
 			"affinity", "availability-zone-id",
@@ -177,7 +177,7 @@ func ec2InstanceFilterSpec() ec2FilterSpec {
 			"ena-support", "enclave-options.enabled", "hibernation-options.configured",
 			"host-id", "hypervisor", "iam-instance-profile.arn",
 			"iam-instance-profile.id", "instance.group-id",
-			"instance.group-name", "ip-address", "ipv6-address", "kernel-id",
+			"instance.group-name", "ipv6-address", "kernel-id",
 			"launch-index", "launch-time", "maintenance-options.auto-recovery",
 			"metadata-options.http-endpoint", "metadata-options.http-protocol-ipv4",
 			"metadata-options.http-protocol-ipv6",
@@ -237,8 +237,7 @@ func ec2InstanceFilterSpec() ec2FilterSpec {
 			"private-dns-name-options.enable-resource-name-dns-aaaa-record",
 			"private-dns-name-options.hostname-type", "private-ip-address",
 			"product-code", "product-code.type", "ramdisk-id", "reason", "requester-id",
-			"reservation-id", "root-device-name", "root-device-type",
-			"state-reason-code",
+			"reservation-id", "state-reason-code",
 			"state-reason-message", "tenancy", "tpm-support", "usage-operation",
 			"usage-operation-update-time", "virtualization-type",
 		},

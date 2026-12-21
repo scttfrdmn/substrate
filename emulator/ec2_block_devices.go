@@ -5,23 +5,22 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 )
 
-// Root device names. Substrate recognizes a mapping as configuring the root volume
-// by device name rather than by comparing it against the AMI's own root device.
-// [EC2Image.RootDeviceName] records one (#750) — RegisterImage stores what the
-// caller sent and a bundled descriptor names its publisher's convention — but the
-// launch path accepts either spelling, because an AMI minted by CreateImage or
-// registered by an older build has none to compare against and refusing those launches
-// would be a refusal a caller cannot act on.
+// Root device names. A launch reads the root device from the AMI: [EC2Image.RootDeviceName],
+// which RegisterImage stores as the caller sent it and a bundled descriptor names by its
+// publisher's convention (#750), and a mapping configures the root volume when it names that
+// device (#1786; see [ec2ImageDevices.isRoot]). An AMI that records none — one RegisterImage
+// was sent no RootDeviceName for, or one imaged from an instance whose AMI recorded none — has
+// nothing to compare a mapping against, so either spelling below configures its root, and its
+// synthesized root sits at /dev/sda1, the device DescribeImages reports for it.
 //
 // Both spellings are AWS's own. Its device naming reference gives the HVM root
 // device as "Differs by AMI — /dev/sda1 or /dev/xvda" and the paravirtual one as
-// /dev/sda1, so a request naming either is naming the root. An AMI whose real root
-// device is neither is out of reach here; that is a documented limit rather than a
-// silent one.
+// /dev/sda1.
 const (
 	ec2RootDeviceSDA1 = "/dev/sda1"
 	ec2RootDeviceXVDA = "/dev/xvda"
@@ -44,8 +43,9 @@ const ec2DefaultVolumeSizeGiB = 8
 //
 // AWS's EbsBlockDevice documents no default; CreateVolume documents gp2. Substrate
 // uses gp2 for both so there is one default in one place rather than two that can
-// drift. Real AMIs specify gp3 in their own block device mapping, but substrate's
-// AMIs carry no mapping to inherit one from.
+// drift. Real AMIs specify gp3 in their own block device mapping, and a launch takes the
+// type a registered AMI's mapping names ([ec2InheritImageDevices]); the bundled AMIs carry
+// no mapping, so their roots take this default.
 const ec2DefaultVolumeType = "gp2"
 
 // ec2ParseBlockDeviceMappings collects every BlockDeviceMapping.N specification
@@ -484,6 +484,114 @@ func ec2ResolveSnapshotSizes(
 	return out
 }
 
+// ec2ImageDevices is what a launch takes from its AMI (#1786): the device its root volume sits at,
+// and the EBS devices the AMI's own block device mapping holds, each completed with what a
+// launch-created volume needs.
+//
+// The user guide's instance-block-device-mapping page states the rule this models: "By default,
+// an instance that you launch includes any storage devices specified in the block device mapping
+// of the AMI from which you launched the instance. You can specify changes to the block device
+// mapping for an instance when you launch it, and these updates overwrite or merge with the block
+// device mapping of the AMI." Its worked example overrides the root volume by naming the AMI's
+// root device, /dev/xvda, and the AMI's /dev/sdh by naming /dev/sdh: a launch mapping overrides
+// the AMI device whose name it carries, and every AMI device it does not name is launched as the
+// AMI states it.
+type ec2ImageDevices struct {
+	// root is the AMI's root device: its RootDeviceName, else /dev/sda1, the name
+	// [EC2Plugin.describeImages] gives the root it reports for an AMI with no recorded mapping.
+	root string
+
+	// recorded reports whether the AMI records a RootDeviceName. One that records none — a
+	// RegisterImage that sent none, or an AMI imaged from an instance whose own AMI recorded
+	// none — has no device to compare a request's against, so either spelling AWS gives for a
+	// root device configures its root; see [ec2ImageDevices.isRoot].
+	recorded bool
+
+	// devices are the AMI's EBS devices in its mapping's order, then its root when no EBS entry
+	// names it, because every AMI has a root volume: an AMI whose mapping holds only ephemeral or
+	// NoDevice entries still has one.
+	devices []EC2BlockDeviceMapping
+}
+
+// ec2ImageDevicesFor reads img's devices.
+//
+// A device's size is the mapping's, else its snapshot's, else the 8 GiB default, and its
+// encryption the mapping's or its snapshot's. The root a mapping does not hold takes the AMI's
+// root snapshot, which is how a CreateImage AMI, which records no mapping, still launches a root
+// volume the size of the one it was imaged from.
+func ec2ImageDevicesFor(img EC2Image, resolveSnapshot func(string) (EC2Snapshot, bool)) ec2ImageDevices {
+	complete := func(bdm EC2BlockDeviceMapping) EC2BlockDeviceMapping {
+		snap, found := EC2Snapshot{}, false
+		if bdm.SnapshotID != "" {
+			snap, found = resolveSnapshot(bdm.SnapshotID)
+		}
+		if bdm.VolumeSize <= 0 {
+			bdm.VolumeSize = ec2DefaultVolumeSizeGiB
+			if found && snap.VolumeSize > 0 {
+				bdm.VolumeSize = int(snap.VolumeSize)
+			}
+		}
+		bdm.Encrypted = bdm.Encrypted || (found && snap.Encrypted)
+		return bdm
+	}
+	d := ec2ImageDevices{root: img.RootDeviceName, recorded: img.RootDeviceName != ""}
+	if !d.recorded {
+		d.root = ec2RootDeviceSDA1
+	}
+	rootMapped := false
+	for _, bdm := range img.BlockDeviceMappings {
+		if !ec2CreatesEBSVolume(bdm) || bdm.VirtualName != "" || bdm.DeviceName == "" {
+			continue
+		}
+		rootMapped = rootMapped || bdm.DeviceName == d.root
+		// A mapping naming one device twice is stored as sent (RegisterImage checks only its
+		// snapshots), and the later entry is the device.
+		if i := slices.IndexFunc(d.devices, func(dev EC2BlockDeviceMapping) bool { return dev.DeviceName == bdm.DeviceName }); i >= 0 {
+			d.devices[i] = complete(bdm)
+			continue
+		}
+		d.devices = append(d.devices, complete(bdm))
+	}
+	if !rootMapped {
+		d.devices = append(d.devices, complete(EC2BlockDeviceMapping{DeviceName: d.root, SnapshotID: img.SnapshotID}))
+	}
+	return d
+}
+
+// device returns the AMI's device named name.
+func (d ec2ImageDevices) device(name string) (EC2BlockDeviceMapping, bool) {
+	for _, dev := range d.devices {
+		if dev.DeviceName == name {
+			return dev, true
+		}
+	}
+	return EC2BlockDeviceMapping{}, false
+}
+
+// isRoot reports whether a launch mapping at device configures the root volume: device is the
+// AMI's root device, or, for an AMI that records none, either root spelling ([ec2IsRootDevice]).
+func (d ec2ImageDevices) isRoot(device string) bool {
+	return device == d.root || (!d.recorded && ec2IsRootDevice(device))
+}
+
+// rootFor returns the device a launch with mappings puts its root volume at: the device of the
+// mapping that configures the root, else the AMI's root device. A mapping naming no device lands
+// on the root device, so it is the root.
+func (d ec2ImageDevices) rootFor(mappings []EC2BlockDeviceMapping) string {
+	for _, bdm := range mappings {
+		if !ec2CreatesEBSVolume(bdm) {
+			continue
+		}
+		if bdm.DeviceName == "" {
+			return d.root
+		}
+		if d.isRoot(bdm.DeviceName) {
+			return bdm.DeviceName
+		}
+	}
+	return d.root
+}
+
 // ec2InheritImageDevices returns mappings with each one that overrides a device the AMI's own
 // block device mapping holds, and names no snapshot of its own, completed from that device.
 //
@@ -505,55 +613,17 @@ func ec2ResolveSnapshotSizes(
 // the value is read too because a launch template recorded before #671 carries a size with no raw
 // string.
 //
-// The AMI's devices are the EBS devices its recorded mapping names, plus its root device when no
-// EBS entry names it, because every AMI has a root volume: an AMI whose mapping holds only
-// ephemeral or NoDevice entries still has one. The root device is RootDeviceName, else
-// /dev/sda1, the name [EC2Plugin.describeImages] gives a root it reports for an AMI with no
-// recorded mapping. A device's size is the mapping's, else its snapshot's, else the 8 GiB
-// default, which is what a root volume a launch synthesizes gets. The volume records no
-// snapshot, as a synthesized root volume records none.
-func ec2InheritImageDevices(
-	mappings []EC2BlockDeviceMapping,
-	img EC2Image,
-	resolveSnapshot func(string) (EC2Snapshot, bool),
-) []EC2BlockDeviceMapping {
+// The AMI's devices are [ec2ImageDevicesFor]'s. The volume records no snapshot, and neither does a
+// volume [ec2LaunchVolumesFor] launches from a device the request does not name.
+func ec2InheritImageDevices(mappings []EC2BlockDeviceMapping, image ec2ImageDevices) []EC2BlockDeviceMapping {
 	if len(mappings) == 0 {
 		return mappings
-	}
-	// device completes one of the AMI's devices: its size resolved, and its encryption the
-	// mapping's or its snapshot's.
-	device := func(bdm EC2BlockDeviceMapping) EC2BlockDeviceMapping {
-		snap, found := EC2Snapshot{}, false
-		if bdm.SnapshotID != "" {
-			snap, found = resolveSnapshot(bdm.SnapshotID)
-		}
-		if bdm.VolumeSize <= 0 {
-			bdm.VolumeSize = ec2DefaultVolumeSizeGiB
-			if found && snap.VolumeSize > 0 {
-				bdm.VolumeSize = int(snap.VolumeSize)
-			}
-		}
-		bdm.Encrypted = bdm.Encrypted || (found && snap.Encrypted)
-		return bdm
-	}
-	devices := map[string]EC2BlockDeviceMapping{}
-	for _, bdm := range img.BlockDeviceMappings {
-		if ec2CreatesEBSVolume(bdm) && bdm.VirtualName == "" && bdm.DeviceName != "" {
-			devices[bdm.DeviceName] = device(bdm)
-		}
-	}
-	root := img.RootDeviceName
-	if root == "" {
-		root = ec2RootDeviceSDA1
-	}
-	if _, mapped := devices[root]; !mapped {
-		devices[root] = device(EC2BlockDeviceMapping{DeviceName: root, SnapshotID: img.SnapshotID})
 	}
 	out := make([]EC2BlockDeviceMapping, len(mappings))
 	copy(out, mappings)
 	for i := range out {
 		bdm := &out[i]
-		ami, onImage := devices[bdm.DeviceName]
+		ami, onImage := image.device(bdm.DeviceName)
 		if !onImage || bdm.NoDevice || bdm.VirtualName != "" || bdm.SnapshotID != "" {
 			continue
 		}
@@ -598,9 +668,35 @@ func ec2InvalidBlockDeviceMapping(device, detail string) *AWSError {
 	}
 }
 
-// ec2IsRootDevice reports whether a device name names the root volume.
+// ec2IsRootDevice reports whether a device name is one of the two spellings AWS gives a root
+// device. It decides the root only where nothing records which device is: a launch from an AMI
+// with no RootDeviceName ([ec2ImageDevices.isRoot]), and an instance record that carries no
+// RootDeviceName ([ec2InstanceIsRootDevice]).
 func ec2IsRootDevice(device string) bool {
 	return device == ec2RootDeviceSDA1 || device == ec2RootDeviceXVDA
+}
+
+// ec2InstanceIsRootDevice reports whether the volume attached to inst at device is its root
+// volume: device is the one its root volume was launched at, or either root spelling for a record
+// that carries none.
+func ec2InstanceIsRootDevice(inst EC2Instance, device string) bool {
+	if inst.RootDeviceName != "" {
+		return device == inst.RootDeviceName
+	}
+	return ec2IsRootDevice(device)
+}
+
+// ec2RootDeviceTypeEBS is the rootDeviceType of a root device that is an EBS volume.
+const ec2RootDeviceTypeEBS = "ebs"
+
+// ec2InstanceRootDeviceType returns the rootDeviceType DescribeInstances reports for inst: "ebs",
+// because every launch attaches an EBS root volume ([ec2LaunchVolumesFor]), or "" for a record
+// that carries no root device name, which renders neither member.
+func ec2InstanceRootDeviceType(inst EC2Instance) string {
+	if inst.RootDeviceName == "" {
+		return ""
+	}
+	return ec2RootDeviceTypeEBS
 }
 
 // ec2CreatesEBSVolume reports whether a mapping asks for an EBS volume.
@@ -621,6 +717,10 @@ func ec2CreatesEBSVolume(bdm EC2BlockDeviceMapping) bool {
 	return true
 }
 
+// ec2LaunchVolumeStream names the side stream a launch draws the volume IDs of its AMI's own
+// devices from (#1786); see [ec2LaunchVolumesFor].
+const ec2LaunchVolumeStream = "ebs"
+
 // ec2LaunchVolumesFor resolves the EBS volumes a launch materializes for one
 // instance, each already attached to it.
 //
@@ -629,13 +729,15 @@ func ec2CreatesEBSVolume(bdm EC2BlockDeviceMapping) bool {
 // for provisioned and launch-created volumes alike — which is how real EC2 unifies
 // the two, and the reason #666's consumer had nowhere to look.
 //
-// **Every launch produces at least one volume.** A real instance always has a root
-// volume whether or not the request mentions one, so a launch that declares no
-// mapping gets a synthesized 8 GiB gp2 volume at /dev/sda1, matching what
-// DescribeImages already reports for every AMI. A mapping that *does* name a root
-// device configures that root volume rather than adding a device, which is AWS's own
-// rule for a mapping whose device name the AMI's mapping already uses: "the mapping
-// you specify replaces the AMI's".
+// **A launch creates the AMI's devices, merged with the request's mappings** (#1786). Each
+// request mapping that creates a volume is one; a mapping naming one of the AMI's devices
+// replaces it, and has already been completed from it by [ec2InheritImageDevices]. Every AMI
+// device no mapping names follows, as the AMI states it, and a NoDevice or instance store
+// mapping at an AMI device's name suppresses that device. The root volume always exists: a
+// launch whose mappings configure none gets the AMI's root device, at the AMI's root device
+// name — /dev/xvda for the bundled Amazon Linux images — with the AMI's size, or 8 GiB gp2 for
+// an AMI that records none. Which mapping configures the root is [ec2ImageDevices.isRoot]'s
+// rule, so on an AMI whose root is /dev/xvda a mapping at /dev/sda1 adds a volume.
 //
 // DeleteOnTermination defaults to **true for the root volume and false for a data
 // volume**, and that split is substrate's resolution of a conflict between two
@@ -649,10 +751,10 @@ func ec2CreatesEBSVolume(bdm EC2BlockDeviceMapping) bool {
 // followed the second and applied true to everything.
 //
 // The split wins for two reasons. Both pages agree that the real launch default
-// comes from the *AMI's* own block device mapping, and substrate's AMIs carry none
-// to inherit — so this is substrate's choice either way, and the non-destructive
-// side of a genuine ambiguity is the one a test emulator should take: a volume
-// wrongly preserved is visible and correctable, one wrongly deleted is gone. And a
+// comes from the *AMI's* own block device mapping, which is where a device the AMI's
+// mapping holds takes it from; for every other device this is substrate's choice, and the
+// non-destructive side of a genuine ambiguity is the one a test emulator should take: a
+// volume wrongly preserved is visible and correctable, one wrongly deleted is gone. And a
 // consumer reading block-device-mapping-concepts, the page that describes the
 // mapping shape they are writing, would find substrate wrong rather than
 // opinionated.
@@ -664,47 +766,83 @@ func ec2CreatesEBSVolume(bdm EC2BlockDeviceMapping) bool {
 // declares one. AWS's rule is per resource type, not per mapping: the request has no
 // way to tag one mapping's volume differently from another's (#670).
 //
+// # Identifiers
+//
 // m mints the volume ids, so a replayed launch reproduces them (#856). It is threaded
 // through rather than drawn here because the mint belongs to the request, and this
 // function is two calls below the handler that holds it.
+//
+// The request's own mint draws, in order, one ID per mapping that creates a volume and then
+// one for a root whenever no mapping names /dev/sda1 or /dev/xvda, so a recorded launch
+// replays to the same volume, instance and interface IDs. That last draw is made even when the
+// mapping that configures the root carries another name (an AMI whose root is neither) and
+// goes unused, because every draw after it is keyed on the count. Every other volume — the
+// AMI's devices no mapping names, and the synthesized root of a launch whose mapping at a root
+// spelling is not the AMI's root — draws from the [ec2LaunchVolumeStream] side stream, which
+// moves nothing the request's own mint draws.
 func ec2LaunchVolumesFor(
 	m *IDMint,
 	inst *EC2Instance,
 	mappings []EC2BlockDeviceMapping,
+	image ec2ImageDevices,
 	tags []EC2Tag,
 	now string,
 ) []EC2Volume {
-	volumes := make([]EC2Volume, 0, len(mappings)+1)
-	rootDeclared := false
+	volumes := make([]EC2Volume, 0, len(mappings)+len(image.devices))
+	named := make(map[string]bool, len(mappings))
+	rootDeclared, spellingDeclared := false, false
 
 	for _, bdm := range mappings {
+		named[bdm.DeviceName] = true
 		if !ec2CreatesEBSVolume(bdm) {
 			continue
 		}
-		if ec2IsRootDevice(bdm.DeviceName) {
-			rootDeclared = true
+		spellingDeclared = spellingDeclared || ec2IsRootDevice(bdm.DeviceName)
+		// A mapping naming no device lands on the root device, and so is the root.
+		if bdm.DeviceName == "" {
+			bdm.DeviceName = image.root
 		}
-		volumes = append(volumes, ec2VolumeFromMapping(m, inst, bdm, tags, now))
+		isRoot := image.isRoot(bdm.DeviceName)
+		rootDeclared = rootDeclared || isRoot
+		volumes = append(volumes, ec2VolumeFromMapping(generateVolumeID(m), inst, bdm, isRoot, tags, now))
 	}
 
+	var rootID string
+	if !spellingDeclared {
+		rootID = generateVolumeID(m)
+	}
+	side := m.Stream(ec2LaunchVolumeStream)
 	if !rootDeclared {
-		volumes = append(volumes, ec2VolumeFromMapping(m, inst, EC2BlockDeviceMapping{
-			DeviceName: ec2RootDeviceSDA1,
-		}, tags, now))
+		if rootID == "" {
+			rootID = generateVolumeID(side)
+		}
+		root, _ := image.device(image.root)
+		root.SnapshotID = ""
+		volumes = append(volumes, ec2VolumeFromMapping(rootID, inst, root, true, tags, now))
+	}
+	for _, dev := range image.devices {
+		if named[dev.DeviceName] || image.isRoot(dev.DeviceName) {
+			continue
+		}
+		dev.SnapshotID = ""
+		volumes = append(volumes, ec2VolumeFromMapping(generateVolumeID(side), inst, dev, false, tags, now))
 	}
 	return volumes
 }
 
-// ec2VolumeFromMapping builds one volume from one mapping, attached to inst.
+// ec2VolumeFromMapping builds one volume from one mapping, attached to inst at the mapping's
+// device. root reports whether the mapping is the instance's root volume, which decides the
+// DeleteOnTermination default.
 //
 // The zone comes from the instance rather than from the region's first zone: a
 // volume must be in the same Availability Zone as the instance it is attached to, so
 // deriving it any other way would let a launch into a non-default zone produce an
 // attachment real EC2 cannot have.
 func ec2VolumeFromMapping(
-	m *IDMint,
+	volumeID string,
 	inst *EC2Instance,
 	bdm EC2BlockDeviceMapping,
+	root bool,
 	tags []EC2Tag,
 	now string,
 ) EC2Volume {
@@ -716,18 +854,10 @@ func ec2VolumeFromMapping(
 	if volType == "" {
 		volType = ec2DefaultVolumeType
 	}
-	device := bdm.DeviceName
-	if device == "" {
-		device = ec2RootDeviceSDA1
-	}
-	// The default splits on whether this is the root device; see
-	// [ec2LaunchVolumesFor] for why. It keys off the *resolved* device name, so a
-	// mapping naming no device at all — which lands on /dev/sda1 above — is treated
-	// as the root it became rather than as a data volume.
-	//
+	// The default splits on whether this is the root device; see [ec2LaunchVolumesFor] for why.
 	// The raw string is what makes an explicit value distinguishable from an absent
 	// one, and an explicit value wins over either default.
-	deleteOnTermination := ec2IsRootDevice(device)
+	deleteOnTermination := root
 	if bdm.DeleteOnTermination != "" {
 		deleteOnTermination = strings.EqualFold(bdm.DeleteOnTermination, "true")
 	}
@@ -740,7 +870,7 @@ func ec2VolumeFromMapping(
 	}
 
 	return EC2Volume{
-		VolumeID:         generateVolumeID(m),
+		VolumeID:         volumeID,
 		Size:             size,
 		Tags:             volTags,
 		VolumeType:       volType,
@@ -752,7 +882,7 @@ func ec2VolumeFromMapping(
 		Throughput:       bdm.Throughput,
 		Attachments: []EC2VolumeAttachment{{
 			InstanceID:          inst.InstanceID,
-			Device:              device,
+			Device:              bdm.DeviceName,
 			State:               "attached",
 			AttachTime:          now,
 			DeleteOnTermination: deleteOnTermination,
@@ -770,10 +900,11 @@ func (p *EC2Plugin) ec2CreateLaunchVolumes(
 	m *IDMint,
 	inst *EC2Instance,
 	mappings []EC2BlockDeviceMapping,
+	image ec2ImageDevices,
 	tags []EC2Tag,
 	now string,
 ) error {
-	for _, vol := range ec2LaunchVolumesFor(m, inst, mappings, tags, now) {
+	for _, vol := range ec2LaunchVolumesFor(m, inst, mappings, image, tags, now) {
 		data, err := json.Marshal(vol)
 		if err != nil {
 			return fmt.Errorf("ec2 runInstances volume marshal: %w", err)
