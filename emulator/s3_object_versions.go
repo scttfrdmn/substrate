@@ -3,6 +3,7 @@ package emulator
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 )
@@ -44,27 +45,107 @@ func (p *S3Plugin) loadObjectRecord(ctx context.Context, bucket, key, versionID 
 	return &obj, nil
 }
 
-// recordNewVersion makes obj, whose body is body, the newest version of key in a
-// versioning-enabled bucket: it sets obj.VersionID, stores the body and the record
-// under versionID, and puts versionID at the head of the key's version list. The
-// caller still writes obj as the key's current object.
-func (p *S3Plugin) recordNewVersion(ctx context.Context, bucket, key, versionID string, obj *S3Object, body []byte) error {
-	obj.VersionID = versionID
-	if err := p.writeBody(s3VersionBodyPath(bucket, key, versionID), body); err != nil {
-		return fmt.Errorf("write versioned body: %w", err)
+// storeObject makes obj, whose body is body, the current object at key in bucket. A
+// non-empty versionID also makes it the newest version of key, as a write to a
+// versioning-enabled bucket does: obj.VersionID is set, and the body and the record are
+// stored under versionID too, with versionID at the head of the key's version list.
+//
+// The current body is written last, after every record, and a failure at any step undoes
+// the steps before it. A write that fails therefore leaves the key as it was: the current
+// record never describes bytes it was not written with, and no version is left behind
+// that nothing lists, which DeleteBucket would count against the bucket forever. A failed
+// undo is joined to the error rather than dropped. What the filesystem cannot report is
+// how much of a failed body write reached the file, so a write that fails after it has
+// truncated the old body is the one step the undo cannot reverse; afero's MemMapFs, the
+// default filesystem, fails a write only at open, before it truncates.
+func (p *S3Plugin) storeObject(ctx context.Context, bucket, key, versionID string, obj *S3Object, body []byte) error {
+	var undo []func() error
+	fail := func(err error) error {
+		for i := len(undo) - 1; i >= 0; i-- {
+			if uErr := undo[i](); uErr != nil {
+				err = errors.Join(err, fmt.Errorf("undo: %w", uErr))
+			}
+		}
+		return err
+	}
+
+	if versionID != "" {
+		obj.VersionID = versionID
+		versionPath := s3VersionBodyPath(bucket, key, versionID)
+		if err := p.writeBody(versionPath, body); err != nil {
+			return fail(fmt.Errorf("write versioned body: %w", err))
+		}
+		undo = append(undo, func() error { return p.removeBody(versionPath) })
+
+		data, err := json.Marshal(obj)
+		if err != nil {
+			return fail(fmt.Errorf("marshal versioned object: %w", err))
+		}
+		versionKey := "object_version:" + bucket + "/" + key + "/" + versionID
+		if err := p.state.Put(ctx, s3Namespace, versionKey, data); err != nil {
+			return fail(fmt.Errorf("save versioned object: %w", err))
+		}
+		undo = append(undo, func() error { return p.state.Delete(ctx, s3Namespace, versionKey) })
+
+		listKey := "object_versions:" + bucket + "/" + key
+		prevList, err := p.state.Get(ctx, s3Namespace, listKey)
+		if err != nil {
+			return fail(fmt.Errorf("get %s: %w", listKey, err))
+		}
+		var vids []string
+		if prevList != nil {
+			if err := json.Unmarshal(prevList, &vids); err != nil {
+				return fail(fmt.Errorf("unmarshal %s: %w", listKey, err))
+			}
+		}
+		if err := p.saveVersionIDs(ctx, bucket, key, append([]string{versionID}, vids...)); err != nil {
+			return fail(err)
+		}
+		undo = append(undo, func() error { return p.restoreS3State(ctx, listKey, prevList) })
+	}
+
+	currentKey := "object:" + bucket + "/" + key
+	prevCurrent, err := p.state.Get(ctx, s3Namespace, currentKey)
+	if err != nil {
+		return fail(fmt.Errorf("get %s: %w", currentKey, err))
 	}
 	data, err := json.Marshal(obj)
 	if err != nil {
-		return fmt.Errorf("marshal versioned object: %w", err)
+		return fail(fmt.Errorf("marshal object metadata: %w", err))
 	}
-	if err := p.state.Put(ctx, s3Namespace, "object_version:"+bucket+"/"+key+"/"+versionID, data); err != nil {
-		return fmt.Errorf("save versioned object: %w", err)
+	if err := p.state.Put(ctx, s3Namespace, currentKey, data); err != nil {
+		return fail(fmt.Errorf("save object metadata: %w", err))
 	}
-	vids := append([]string{versionID}, p.loadVersionIDs(ctx, bucket, key)...)
-	if err := p.saveVersionIDs(ctx, bucket, key, vids); err != nil {
-		return err
+	undo = append(undo, func() error { return p.restoreS3State(ctx, currentKey, prevCurrent) })
+
+	if err := p.writeBody(s3BodyPath(bucket, key), body); err != nil {
+		return fail(fmt.Errorf("write object body: %w", err))
 	}
 	return nil
+}
+
+// restoreS3State puts prev back as the value of key in the S3 namespace, or deletes key
+// when prev is nil, which is how a key that did not exist reads back.
+func (p *S3Plugin) restoreS3State(ctx context.Context, key string, prev []byte) error {
+	if prev == nil {
+		if err := p.state.Delete(ctx, s3Namespace, key); err != nil {
+			return fmt.Errorf("delete %s: %w", key, err)
+		}
+		return nil
+	}
+	if err := p.state.Put(ctx, s3Namespace, key, prev); err != nil {
+		return fmt.Errorf("restore %s: %w", key, err)
+	}
+	return nil
+}
+
+// newVersionID returns the version ID of a write to a versioning-enabled bucket that
+// draws it from the request's "s3-version" side stream (see [IDMint.Stream]). A draw from
+// that stream leaves the plugin's version counter, which PutObject draws from, where a
+// recording made by a build that did not draw this one holds it, so every later
+// PutObject replays to the version ID it was recorded with.
+func (p *S3Plugin) newVersionID(ids *IDMint) string {
+	return fmt.Sprintf("v%d-%s", p.tc.Now().UnixNano(), ids.Stream("s3-version").Hex(8))
 }
 
 // deleteObjectVersion handles DELETE /<bucket>/<key>?versionId=<versionID>, which

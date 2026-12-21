@@ -18,12 +18,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - EC2: `CreateNetworkInterface` honours `ClientToken`, answering a retry with the interface first created and echoing `clientToken` (#1739).
 - EC2: instances record shutdown behaviour, stop protection and `EbsOptimized`; stop protection refuses `StopInstances` and `TerminateInstances`; `sourceDestCheck` reads and modifies (#1738).
 - EC2: a launch mapping naming an AMI's own device overrides it, keeping the device's size, type, IOPS and encryption it leaves unset, as Terraform's `root_block_device` needs (#1738).
-- S3: bodies are stored under a hash of the exact key and version ID, so distinct keys never share one; multipart uploads into versioned buckets create versions (#1755).
+- S3: bodies live under a hash of the exact key and version ID; versioned multipart uploads create versions; a write that fails leaves the key unchanged (#1755).
+- S3: CopyObject into a versioning-enabled bucket creates a version, answering `x-amz-version-id` and `x-amz-copy-source-version-id` (#1768).
 
 ### Security
 
 - IAM: a REST service's operation comes only from method and path; a decoy `Action` parameter or `X-Amz-Target` no longer names the action authorized while another runs (#1787).
 - Docs: an npm `overrides` entry builds the site with vite 6.4.6, clearing the six dev-server advisories VitePress 1.x's vite 5 range left open (#1762).
+- S3: a request naming `versionId` authorizes as the version action, such as `s3:DeleteObjectVersion`, and DeleteObjects is authorized per object (#1788).
 
 ### Compatibility
 
@@ -33,6 +35,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - EC2: re-record an event log in which a launch names one of a registered AMI's own devices; that volume now takes the device's size, type, IOPS, throughput, `DeleteOnTermination` and encryption the launch left unset (#1738).
 - EC2: stop an instance before `ModifyInstanceAttribute` sets `EbsOptimized.Value`; a `StopInstances` naming a terminated, stop-protected or unknown instance now stops none of those named (#1738).
 - S3: an embedder passing a disk-backed `Options["filesystem"]` gets a new layout, `/<bucket>/<sha256(key)>` and `/<bucket>/.versions/<sha256(key)>/<sha256(versionId)>` in lowercase hex; bodies written in the old layout are not read (#1755).
+- S3: a policy that allows only `s3:DeleteObject` or `s3:GetObject` must also allow `s3:DeleteObjectVersion` or `s3:GetObjectVersion` for calls naming `versionId`, including a `?versionId=` copy source. The same holds for `s3:GetObjectVersionAcl`, `s3:PutObjectVersionAcl` and the three `…VersionTagging` actions (#1788).
+- S3: `HeadObject` and `SelectObjectContent` authorize as `s3:GetObject`; replace a policy's `s3:HeadObject` with `s3:GetObject` (#1788).
+- S3: `DeleteObjects` is authorized per `<Object>` against `arn:aws:s3:::<bucket>/<key>`, so grant `s3:DeleteObject` on object ARNs, not only the bucket ARN. A refused key comes back as a per-key `AccessDenied` in a `200` (#1788).
 
 ## [v0.135.0] - 2026-12-20
 

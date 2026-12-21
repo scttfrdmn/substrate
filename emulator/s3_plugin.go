@@ -1156,10 +1156,6 @@ func (p *S3Plugin) putObject(reqCtx *RequestContext, req *AWSRequest, bucket, ke
 		return cksErr, nil
 	}
 
-	if err := p.writeBody(s3BodyPath(bucket, key), body); err != nil {
-		return nil, fmt.Errorf("write object body: %w", err)
-	}
-
 	userMeta := extractUserMetadata(req.Headers)
 
 	contentType := req.Headers["Content-Type"]
@@ -1192,23 +1188,14 @@ func (p *S3Plugin) putObject(reqCtx *RequestContext, req *AWSRequest, bucket, ke
 	// consumer that asserts on the PUT rather than a follow-up read must see them.
 	obj.emitSSE(respHeaders)
 
-	// If versioning is enabled, generate a version ID and store the versioned copy.
-	versioningStatus := p.getBucketVersioningStatus(ctx, bucket)
-	if versioningStatus == "Enabled" {
-		versionID := fmt.Sprintf("v%d-%d", p.tc.Now().UnixNano(), atomic.AddInt64(&p.versionSeq, 1))
-		if err := p.recordNewVersion(ctx, bucket, key, versionID, &obj, body); err != nil {
-			return nil, fmt.Errorf("s3 putObject: %w", err)
-		}
+	// In a versioning-enabled bucket the write is a new version.
+	versionID := ""
+	if p.getBucketVersioningStatus(ctx, bucket) == "Enabled" {
+		versionID = fmt.Sprintf("v%d-%d", p.tc.Now().UnixNano(), atomic.AddInt64(&p.versionSeq, 1))
 		respHeaders["x-amz-version-id"] = versionID
 	}
-
-	data, err := json.Marshal(obj)
-	if err != nil {
-		return nil, fmt.Errorf("marshal object metadata: %w", err)
-	}
-
-	if err := p.state.Put(ctx, s3Namespace, "object:"+bucket+"/"+key, data); err != nil {
-		return nil, fmt.Errorf("save object metadata: %w", err)
+	if err := p.storeObject(ctx, bucket, key, versionID, &obj, body); err != nil {
+		return nil, fmt.Errorf("s3 putObject: %w", err)
 	}
 	if err := p.supersedeSeededObject(ctx, bucket, key); err != nil {
 		return nil, err
@@ -1487,31 +1474,21 @@ func (p *S3Plugin) deleteObjects(reqCtx *RequestContext, req *AWSRequest, bucket
 		return s3ErrorResponse("NoSuchBucket", "The specified bucket does not exist.", http.StatusNotFound), nil
 	}
 
-	// Parse the XML request body.
-	type deleteObject struct {
-		Key       string `xml:"Key"`
-		VersionId string `xml:"VersionId"` //nolint:revive // AWS XML element name
+	deleteReq, parsed := parseS3DeleteRequest(req.Body)
+	if !parsed {
+		return s3ErrorResponse("MalformedXML", s3MalformedXMLMessage, http.StatusBadRequest), nil
 	}
-	type deleteRequest struct {
-		XMLName xml.Name       `xml:"Delete"`
-		Objects []deleteObject `xml:"Object"`
-		Quiet   bool           `xml:"Quiet"`
-	}
-	var deleteReq deleteRequest
-	if len(req.Body) > 0 {
-		if xmlErr := xml.Unmarshal(req.Body, &deleteReq); xmlErr != nil {
-			return s3ErrorResponse("MalformedXML", s3MalformedXMLMessage, http.StatusBadRequest), nil //nolint:nilerr
-		}
-	}
+	denied := s3DeniedDeletesFor(reqCtx)
 
 	type deletedItem struct {
 		Key       string `xml:"Key"`
 		VersionId string `xml:"VersionId,omitempty"` //nolint:revive // AWS XML element name
 	}
 	type errorItem struct {
-		Key     string `xml:"Key"`
-		Code    string `xml:"Code"`
-		Message string `xml:"Message"`
+		Key       string `xml:"Key"`
+		VersionID string `xml:"VersionId,omitempty"`
+		Code      string `xml:"Code"`
+		Message   string `xml:"Message"`
 	}
 	type deleteResult struct {
 		XMLName xml.Name      `xml:"DeleteResult"`
@@ -1526,6 +1503,18 @@ func (p *S3Plugin) deleteObjects(reqCtx *RequestContext, req *AWSRequest, bucket
 		if obj.Key == "" {
 			continue
 		}
+		// An entry authorization refused is reported, not deleted, as AWS's sample
+		// answers one: "<Code>AccessDenied</Code> <Message>Access Denied</Message>"
+		// (API_DeleteObjects). See [AuthController.decideS3DeleteEntries].
+		if denied[obj] {
+			result.Errors = append(result.Errors, errorItem{
+				Key:       obj.Key,
+				VersionID: obj.VersionID,
+				Code:      "AccessDenied",
+				Message:   "Access Denied",
+			})
+			continue
+		}
 		// Delegate to the single-delete path by synthesizing a minimal AWSRequest.
 		synReq := &AWSRequest{
 			Operation: "DELETE",
@@ -1533,23 +1522,24 @@ func (p *S3Plugin) deleteObjects(reqCtx *RequestContext, req *AWSRequest, bucket
 			Params:    map[string]string{},
 			Headers:   req.Headers,
 		}
-		if obj.VersionId != "" {
-			synReq.Params["versionId"] = obj.VersionId
+		if obj.VersionID != "" {
+			synReq.Params["versionId"] = obj.VersionID
 		}
 		// Build a temporary request context scoped to this key.
 		_, delErr := p.deleteObject(reqCtx, synReq, bucket, obj.Key)
 		if delErr != nil {
 			result.Errors = append(result.Errors, errorItem{
-				Key:     obj.Key,
-				Code:    "InternalError",
-				Message: delErr.Error(),
+				Key:       obj.Key,
+				VersionID: obj.VersionID,
+				Code:      "InternalError",
+				Message:   delErr.Error(),
 			})
 			continue
 		}
 		if !deleteReq.Quiet {
 			item := deletedItem{Key: obj.Key}
-			if obj.VersionId != "" {
-				item.VersionId = obj.VersionId
+			if obj.VersionID != "" {
+				item.VersionId = obj.VersionID
 			}
 			result.Deleted = append(result.Deleted, item)
 		}
@@ -1559,7 +1549,7 @@ func (p *S3Plugin) deleteObjects(reqCtx *RequestContext, req *AWSRequest, bucket
 }
 
 // copyObject handles PUT /<bucket>/<key> with X-Amz-Copy-Source header.
-func (p *S3Plugin) copyObject(_ *RequestContext, req *AWSRequest, dstBucket, dstKey string) (*AWSResponse, error) {
+func (p *S3Plugin) copyObject(reqCtx *RequestContext, req *AWSRequest, dstBucket, dstKey string) (*AWSResponse, error) {
 	ctx := context.Background()
 
 	// One parser and one loader for the copy source, shared with UploadPartCopy and with the
@@ -1683,10 +1673,6 @@ func (p *S3Plugin) copyObject(_ *RequestContext, req *AWSRequest, dstBucket, dst
 		return nil, err
 	}
 
-	if err := p.writeBody(s3BodyPath(dstBucket, dstKey), srcBody); err != nil {
-		return nil, fmt.Errorf("write dest body: %w", err)
-	}
-
 	now := p.tc.Now()
 	hash := md5.Sum(srcBody) //nolint:gosec // nosemgrep
 	newETag := fmt.Sprintf(`"%x"`, hash)
@@ -1719,12 +1705,16 @@ func (p *S3Plugin) copyObject(_ *RequestContext, req *AWSRequest, dstBucket, dst
 		Tags:         tags,
 	}
 
-	dstMeta, err := json.Marshal(dstObj)
-	if err != nil {
-		return nil, fmt.Errorf("marshal dest metadata: %w", err)
+	// "If you enable versioning on the destination bucket, Amazon S3 generates a unique
+	// version ID for the copied object. This version ID is different from the version ID
+	// of the source object" (API_CopyObject). The ID is drawn from the request's side
+	// stream, for the reason on [S3Plugin.newVersionID].
+	dstVersionID := ""
+	if p.getBucketVersioningStatus(ctx, dstBucket) == "Enabled" {
+		dstVersionID = p.newVersionID(reqCtx.IDs)
 	}
-	if err := p.state.Put(ctx, s3Namespace, "object:"+dstBucket+"/"+dstKey, dstMeta); err != nil {
-		return nil, fmt.Errorf("save dest metadata: %w", err)
+	if err := p.storeObject(ctx, dstBucket, dstKey, dstVersionID, &dstObj, srcBody); err != nil {
+		return nil, fmt.Errorf("s3 copyObject: %w", err)
 	}
 	if err := p.supersedeSeededObject(ctx, dstBucket, dstKey); err != nil {
 		return nil, err
@@ -1749,6 +1739,15 @@ func (p *S3Plugin) copyObject(_ *RequestContext, req *AWSRequest, dstBucket, dst
 	// The copy reports the encryption the destination recorded, as API_CopyObject publishes the
 	// three headers in its response, so a caller can see the bucket default it was given (#493).
 	dstObj.emitSSE(resp.Headers)
+	// "Amazon S3 returns the version ID of the copied object in the x-amz-version-id
+	// response header", and x-amz-copy-source-version-id is the "Version ID of the source
+	// object that was copied" (API_CopyObject). A null version has neither.
+	if dstObj.VersionID != "" {
+		resp.Headers["x-amz-version-id"] = dstObj.VersionID
+	}
+	if srcObj.VersionID != "" {
+		resp.Headers["x-amz-copy-source-version-id"] = srcObj.VersionID
+	}
 	return resp, nil
 }
 
@@ -2633,10 +2632,6 @@ func (p *S3Plugin) completeMultipartUpload(reqCtx *RequestContext, req *AWSReque
 		return resp, nil
 	}
 
-	if err := p.writeBody(s3BodyPath(bucket, key), combined); err != nil {
-		return nil, fmt.Errorf("write assembled object: %w", err)
-	}
-
 	obj := S3Object{
 		Bucket:          bucket,
 		Key:             key,
@@ -2663,23 +2658,13 @@ func (p *S3Plugin) completeMultipartUpload(reqCtx *RequestContext, req *AWSReque
 
 	// In a versioning-enabled bucket the assembled object is a new version, as a
 	// PutObject's is: Complete returns "Version ID of the newly created object, in case
-	// the bucket has versioning turned on" (API_CompleteMultipartUpload). The ID comes
-	// from a side stream of the request's mint rather than the plugin's version
-	// counter, which leaves the version ID of every later write where a recording made
-	// by a build that did not draw this one holds it.
+	// the bucket has versioning turned on" (API_CompleteMultipartUpload).
+	versionID := ""
 	if p.getBucketVersioningStatus(ctx, bucket) == "Enabled" {
-		versionID := fmt.Sprintf("v%d-%s", p.tc.Now().UnixNano(), reqCtx.IDs.Stream("s3-version").Hex(8))
-		if err := p.recordNewVersion(ctx, bucket, key, versionID, &obj, combined); err != nil {
-			return nil, fmt.Errorf("s3 completeMultipartUpload: %w", err)
-		}
+		versionID = p.newVersionID(reqCtx.IDs)
 	}
-
-	objData, err := json.Marshal(obj)
-	if err != nil {
-		return nil, fmt.Errorf("marshal assembled object metadata: %w", err)
-	}
-	if err := p.state.Put(ctx, s3Namespace, "object:"+bucket+"/"+key, objData); err != nil {
-		return nil, fmt.Errorf("save assembled object metadata: %w", err)
+	if err := p.storeObject(ctx, bucket, key, versionID, &obj, combined); err != nil {
+		return nil, fmt.Errorf("s3 completeMultipartUpload: %w", err)
 	}
 	if err := p.supersedeSeededObject(ctx, bucket, key); err != nil {
 		return nil, err

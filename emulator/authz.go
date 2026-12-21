@@ -303,6 +303,11 @@ func (a *AuthController) decide(reqCtx *RequestContext, req *AWSRequest, action 
 		if _, ok := s3AuthzRequestTags(req); !ok {
 			return s3AuthzUnreadableTagsError(reqCtx, action, deniedCode)
 		}
+		// DeleteObjects is decided per entry, against each object, in place of the
+		// request-level decision on the bucket. See [AuthController.decideS3DeleteEntries].
+		if entries, ok := s3AuthzDeleteEntries(req); ok {
+			return a.decideS3DeleteEntries(reqCtx, req, entries, docs, boundary, deniedCode, now, haveClock)
+		}
 	}
 
 	// The request tags describe the request, not any one resource, so they are read
@@ -962,7 +967,10 @@ var verbActionServices = map[string]bool{
 //     have permission to perform the s3:ListBucket action"), ListBuckets requires
 //     s3:ListAllMyBuckets, and the versioned and multipart listings have their own
 //     bucket-scoped actions.
-//   - DeleteObjects is the batch form of DeleteObject and requires that action.
+//   - DeleteObjects is the batch form of DeleteObject. Its entries are decided one
+//     at a time against their own objects ([AuthController.decideS3DeleteEntries]);
+//     this entry is the request-level decision on the bucket for a body that names
+//     no object or does not parse, which deletes nothing.
 //
 // Keyed by "service:operation" so the lookup is one map access on the string
 // serviceToAction was going to build anyway.
@@ -1014,6 +1022,36 @@ var operationActionOverrides = map[string]string{
 	// purpose bucket, you must have s3:PutObject permission to write the object copy to the
 	// destination bucket" (API_CopyObject). There is no s3:CopyObject action.
 	"s3:CopyObject": "s3:PutObject",
+	// The object reads that have no action of their own: "To use HEAD, you must have the
+	// s3:GetObject permission" (API_HeadObject), and the Service Authorization Reference
+	// authorizes SelectObjectContent, GetObjectAttributes and GetObjectTorrent as s3:GetObject.
+	"s3:HeadObject":          "s3:GetObject",
+	"s3:SelectObjectContent": "s3:GetObject",
+	"s3:GetObjectAttributes": "s3:GetObject",
+	"s3:GetObjectTorrent":    "s3:GetObject",
+}
+
+// s3VersionActions maps an S3 object operation to the action it authorizes as when the
+// request names a version with versionId, which [serviceToAction] answers in place of the
+// operation's plain action (#1788). Each pair is from the S3 User Guide's "Required permissions for
+// Amazon S3 API operations": s3:DeleteObjectVersion is "Required if you want to remove a
+// specific version of an object by specifying versionId in the request", and the same
+// sentence is written for GetObject, GetObjectAttributes, GetObjectAcl, PutObjectAcl and the
+// three tagging operations. HeadObject is from API_HeadObject: "You need the relevant read
+// object (or version) permission for this operation."
+//
+// Retention and legal hold have no version action, so a version-scoped request for either
+// authorizes as its plain action, which is why neither appears here.
+var s3VersionActions = map[string]string{
+	"s3:GetObject":           "s3:GetObjectVersion",
+	"s3:HeadObject":          "s3:GetObjectVersion",
+	"s3:GetObjectAttributes": "s3:GetObjectVersion",
+	"s3:DeleteObject":        "s3:DeleteObjectVersion",
+	"s3:GetObjectAcl":        "s3:GetObjectVersionAcl",
+	"s3:PutObjectAcl":        "s3:PutObjectVersionAcl",
+	"s3:GetObjectTagging":    "s3:GetObjectVersionTagging",
+	"s3:PutObjectTagging":    "s3:PutObjectVersionTagging",
+	"s3:DeleteObjectTagging": "s3:DeleteObjectVersionTagging",
 }
 
 // serviceToAction maps a request to the IAM action a policy must allow,
@@ -1026,10 +1064,14 @@ var operationActionOverrides = map[string]string{
 //     (operationActionOverrides);
 //   - a few services authorize by HTTP verb instead of operation name
 //     (verbActionServices), so for those the resolved operation name must be
-//     ignored in favor of the verb.
+//     ignored in favor of the verb;
+//   - an S3 object operation naming a version with versionId authorizes as its
+//     version action (s3VersionActions), so "Allow s3:DeleteObject, Deny
+//     s3:DeleteObjectVersion" refuses a permanent delete and allows a plain one.
 //
-// req carries the HTTP verb a verb-action service needs; a nil req falls back to
-// the operation name, which is what an in-process caller that never set one has.
+// req carries the HTTP verb a verb-action service needs and the versionId an S3
+// request names; a nil req falls back to the operation name, which is what an
+// in-process caller that never set one has.
 func serviceToAction(req *AWSRequest, service, operation string) string {
 	if verbActionServices[service] {
 		if method := requestMethod(req); method != "" {
@@ -1037,6 +1079,11 @@ func serviceToAction(req *AWSRequest, service, operation string) string {
 		}
 	}
 	action := service + ":" + operation
+	if service == "s3" && req != nil && req.Params["versionId"] != "" {
+		if versioned, ok := s3VersionActions[action]; ok {
+			return versioned
+		}
+	}
 	if override, ok := operationActionOverrides[action]; ok {
 		return override
 	}
