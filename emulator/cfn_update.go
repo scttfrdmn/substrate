@@ -117,9 +117,9 @@ var cfnResourceUpdaters = map[string]cfnUpdateFunc{
 	// A VPC's network controls (#1735): an entry's rule, and the three taggable types' Tags. The two
 	// association types have no updatable property.
 	"AWS::EC2::NetworkAclEntry": (*StackDeployer).updateEC2NetworkACLEntry,
-	"AWS::EC2::NetworkAcl":      (*StackDeployer).updateEC2Tags,
-	"AWS::EC2::DHCPOptions":     (*StackDeployer).updateEC2Tags,
-	"AWS::EC2::FlowLog":         (*StackDeployer).updateEC2Tags,
+	"AWS::EC2::NetworkAcl":      cfnEC2TagUpdater((*StackDeployer).deployEC2NetworkACL),
+	"AWS::EC2::DHCPOptions":     cfnEC2TagUpdater((*StackDeployer).deployEC2DHCPOptions),
+	"AWS::EC2::FlowLog":         cfnEC2TagUpdater((*StackDeployer).deployEC2FlowLog),
 }
 
 // cfnUpdateUnmodelled maps a type to why a change to one of its updatable properties cannot be
@@ -544,6 +544,42 @@ func (d *StackDeployer) deleteSuperseded(
 	d.logger.Warn("cfn: an update could not delete the resources it no longer holds",
 		"stack", base.StackName, "undeleted", len(failedReplaced)+len(failedRemoved))
 	return deletions, strings.Join(reasons, "; ")
+}
+
+// cfnNotHeldElsewhere returns the resources of superseded that no resource of live holds under
+// another logical ID: one of the same type with the same physical ID, ARN and identifying metadata
+// (cfnIdentityMetadata). A create that converges on what already exists gives a renamed logical ID
+// the old one's physical ID — AssociateDhcpOptions with the set a VPC already uses,
+// CreateNetworkAclEntry with a rule identical to one the ACL holds — and deleting the old logical
+// ID's resource would then delete the one the stack still holds (#1735).
+func cfnNotHeldElsewhere(superseded, live []DeployedResource) []DeployedResource {
+	out := superseded[:0:0]
+	for _, r := range superseded {
+		if !cfnHeldElsewhere(r, live) {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+// cfnHeldElsewhere reports whether a resource of live other than r's own logical ID is r's resource.
+func cfnHeldElsewhere(r DeployedResource, live []DeployedResource) bool {
+	if r.PhysicalID == "" {
+		return false
+	}
+	for _, l := range live {
+		if l.LogicalID == r.LogicalID || l.Error != "" || l.Type != r.Type || l.PhysicalID != r.PhysicalID || l.ARN != r.ARN {
+			continue
+		}
+		same := true
+		for _, key := range cfnIdentityMetadata[r.Type] {
+			same = same && cfnRefMetadata(l, key) == cfnRefMetadata(r, key)
+		}
+		if same {
+			return true
+		}
+	}
+	return false
 }
 
 // cfnRemovedResources returns the resources base holds that tmpl no longer deploys: a logical ID

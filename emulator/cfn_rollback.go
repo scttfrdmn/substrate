@@ -484,7 +484,10 @@ func (d *StackDeployer) rollbackFailedUpdate(
 
 	// The failed update's own resources go last, once nothing restored refers to them,
 	// with the declarations they were created from. RetainExceptOnCreate deletes here:
-	// this is the rollback of the operation that created them.
+	// this is the rollback of the operation that created them. One the restored stack holds
+	// under another logical ID — a renamed resource whose create converged on the old one's — is
+	// the stack's again, and stays (cfnNotHeldElsewhere).
+	created = cfnNotHeldElsewhere(created, result.Resources)
 	if len(created) > 0 && outcome != nil {
 		sweep := CFNStackState{StackName: prev.StackName, TemplateBody: outcome.templateBody,
 			Parameters: outcome.params, Resources: created}

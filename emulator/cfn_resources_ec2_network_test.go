@@ -1,9 +1,11 @@
 package emulator_test
 
 import (
+	"context"
 	"encoding/json"
 	"encoding/xml"
 	"net/http"
+	"regexp"
 	"strconv"
 	"strings"
 	"testing"
@@ -814,4 +816,163 @@ func TestCFN_NetworkControlsCDKApp(t *testing.T) {
 	code, body = singleAccountQuery(t, ts, "ec2", "", map[string]string{"Action": "DescribeVpcs",
 		"Version": "2016-11-15", "VpcId.1": vpc})
 	assert.Equal(t, http.StatusBadRequest, code, "the VPC went with its ACL, flow logs and DHCP association: %s", body)
+}
+
+// cfnNetRenamed renames logical IDs in a template, in its resources and in every Ref and
+// Fn::GetAtt naming them.
+func cfnNetRenamed(tmpl string, renames map[string]string) string {
+	for from, to := range renames {
+		tmpl = strings.ReplaceAll(tmpl, `"`+from+`"`, `"`+to+`"`)
+	}
+	return tmpl
+}
+
+// TestCFN_NetworkControlsRenamedLogicalIDs moves a DHCP association and an entry to new logical
+// IDs with the same declarations, as a CDK refactor that moves a construct does. Each create
+// converges on the resource the old logical ID made — AssociateDhcpOptions on the pair the VPC
+// already has, CreateNetworkAclEntry on an identical rule — so the new logical ID holds the same
+// physical ID, and the old one's delete must leave it alone, after a successful update and after a
+// failed one's rollback.
+func TestCFN_NetworkControlsRenamedLogicalIDs(t *testing.T) {
+	ts := emulator.StartTestServer(t)
+	vpc, subnet := cfnNetVPC(t, ts)
+	base := cfnNetTemplate(t, cfnNetBase())
+	cfnNetStack(t, ts, "CreateStack", base, vpc, subnet, "CREATE_COMPLETE")
+	dhcp := cfnStackOutput(t, ts, "net", "DhcpRef")
+	acl := cfnStackOutput(t, ts, "net", "AclRef")
+	intact := func(t *testing.T) {
+		t.Helper()
+		assert.Equal(t, dhcp, cfnNetVPCDHCP(t, ts, vpc), "the VPC is still on the stack's option set")
+		held, ok := cfnNetACLByID(t, ts, vpc, acl)
+		require.True(t, ok)
+		assert.Equal(t, "allow", cfnNetEntry(t, held, 100, false).RuleAction, "the rule is still on the ACL")
+	}
+
+	moved := cfnNetRenamed(base, map[string]string{"Inbound": "InboundMoved", "DhcpAssoc": "DhcpAssocMoved"})
+	cfnNetStack(t, ts, "UpdateStack", moved, vpc, subnet, "UPDATE_COMPLETE")
+	intact(t)
+	assert.Equal(t, acl+"|100|false", cfnStackOutput(t, ts, "net", "InboundRef"))
+
+	// Moving them back in an update that fails: the rollback sweeps the update's own creates, and
+	// the two it would sweep are the restored stack's.
+	decl := cfnNetBase()
+	decl.extra = map[string]interface{}{"Bad": map[string]interface{}{"Type": "AWS::S3::Bucket",
+		"Properties": map[string]interface{}{"BucketName": "Not_A_Valid_Bucket"}}}
+	cfnNetStack(t, ts, "UpdateStack", cfnNetTemplate(t, decl), vpc, subnet, "UPDATE_ROLLBACK_COMPLETE")
+	intact(t)
+
+	code, body := cfnStrictCall(t, ts, "DeleteStack", map[string]string{"StackName": "net"})
+	require.Equal(t, http.StatusOK, code, body)
+	assert.Equal(t, "default", cfnNetVPCDHCP(t, ts, vpc))
+	assert.Len(t, cfnNetACLs(t, ts, vpc), 1)
+}
+
+// TestCFN_NetworkControlsStubRecords reproduces a stack an earlier build deployed in lenient mode,
+// before it emulated these types: each was recorded as a generic stub, whose physical ID is its
+// logical ID and whose only trace is a cfn_stub record. Deleting such a stack removes the stub
+// record without sending the logical ID to EC2. Updating one creates the resource the stub stood
+// for — in place for the four types with an updater, by replacement for the associations — and
+// deletes the stub record as the resource it replaced.
+func TestCFN_NetworkControlsStubRecords(t *testing.T) {
+	d, state, _, _ := newSweepDeployer(t)
+	ctx := context.Background()
+	base, err := d.Deploy(ctx, `{"Resources":{
+		"Vpc":{"Type":"AWS::EC2::VPC","Properties":{"CidrBlock":"10.70.0.0/16"}},
+		"Subnet":{"Type":"AWS::EC2::Subnet","Properties":{"VpcId":{"Ref":"Vpc"},"CidrBlock":"10.70.1.0/24"}},
+		"Acl":{"Type":"AWS::EC2::NetworkAcl","Properties":{"VpcId":{"Ref":"Vpc"}}},
+		"Dhcp":{"Type":"AWS::EC2::DHCPOptions","Properties":{"DomainName":"base.example.com"}},
+		"Logs":{"Type":"AWS::Logs::LogGroup","Properties":{"LogGroupName":"stub-flow"}},
+		"Role":{"Type":"AWS::IAM::Role","Properties":{"AssumeRolePolicyDocument":{"Version":"2012-10-17",
+			"Statement":[{"Effect":"Allow","Action":"sts:AssumeRole","Principal":{"Service":"vpc-flow-logs.amazonaws.com"}}]}}}},
+		"Outputs":{"Vpc":{"Value":{"Ref":"Vpc"}},"Subnet":{"Value":{"Ref":"Subnet"}},"Acl":{"Value":{"Ref":"Acl"}},
+			"DefaultAcl":{"Value":{"Fn::GetAtt":["Vpc","DefaultNetworkAcl"]}},"Dhcp":{"Value":{"Ref":"Dhcp"}},
+			"Role":{"Value":{"Fn::GetAtt":["Role","Arn"]}}}}`, "base", nil)
+	require.NoError(t, err)
+	requireNoResourceErrors(t, base)
+	out := base.Outputs
+	tags := func(v string) []interface{} { return []interface{}{map[string]interface{}{"Key": "k", "Value": v}} }
+
+	for i, tc := range []struct {
+		typ, slug     string
+		before, after map[string]interface{}
+		form          string
+	}{
+		{"AWS::EC2::NetworkAcl", "networkacl",
+			map[string]interface{}{"VpcId": out["Vpc"], "Tags": tags("1")},
+			map[string]interface{}{"VpcId": out["Vpc"], "Tags": tags("2")}, `^acl-`},
+		{"AWS::EC2::NetworkAclEntry", "networkaclentry",
+			map[string]interface{}{"NetworkAclId": out["Acl"], "RuleNumber": 100, "Protocol": -1, "RuleAction": "allow", "CidrBlock": "0.0.0.0/0"},
+			map[string]interface{}{"NetworkAclId": out["Acl"], "RuleNumber": 100, "Protocol": -1, "RuleAction": "deny", "CidrBlock": "0.0.0.0/0"},
+			`^acl-[0-9a-f]+\|100\|false$`},
+		{"AWS::EC2::SubnetNetworkAclAssociation", "subnetnetworkaclassociation",
+			map[string]interface{}{"SubnetId": out["Subnet"], "NetworkAclId": out["DefaultAcl"]},
+			map[string]interface{}{"SubnetId": out["Subnet"], "NetworkAclId": out["Acl"]}, `^aclassoc-`},
+		{"AWS::EC2::DHCPOptions", "dhcpoptions",
+			map[string]interface{}{"DomainName": "stub.example.com", "Tags": tags("1")},
+			map[string]interface{}{"DomainName": "stub.example.com", "Tags": tags("2")}, `^dopt-`},
+		{"AWS::EC2::VPCDHCPOptionsAssociation", "vpcdhcpoptionsassociation",
+			map[string]interface{}{"VpcId": out["Vpc"], "DhcpOptionsId": "default"},
+			map[string]interface{}{"VpcId": out["Vpc"], "DhcpOptionsId": out["Dhcp"]}, `^dopt-[0-9a-f]+\|vpc-`},
+		{"AWS::EC2::FlowLog", "flowlog",
+			map[string]interface{}{"ResourceId": out["Subnet"], "ResourceType": "Subnet", "TrafficType": "ALL",
+				"LogGroupName": "stub-flow", "DeliverLogsPermissionArn": out["Role"], "Tags": tags("1")},
+			map[string]interface{}{"ResourceId": out["Subnet"], "ResourceType": "Subnet", "TrafficType": "ALL",
+				"LogGroupName": "stub-flow", "DeliverLogsPermissionArn": out["Role"], "Tags": tags("2")}, `^fl-`},
+	} {
+		template := func(logical string, props map[string]interface{}) string {
+			body, err := json.Marshal(map[string]interface{}{"Resources": map[string]interface{}{
+				"Meta":  map[string]interface{}{"Type": "AWS::CDK::Metadata"},
+				logical: map[string]interface{}{"Type": tc.typ, "Properties": props},
+			}})
+			require.NoError(t, err)
+			return string(body)
+		}
+		// stubStack records the stack an earlier build left: the declaration, a stub record of it,
+		// and the stub's cfn_stub entry. It returns that entry's key.
+		stubStack := func(t *testing.T, stack, logical string) string {
+			t.Helper()
+			_, err := d.Deploy(ctx, `{"Resources":{"Meta":{"Type":"AWS::CDK::Metadata"}}}`, stack, nil)
+			require.NoError(t, err)
+			stacks, err := d.ListStacks(ctx)
+			require.NoError(t, err)
+			var record emulator.CFNStackState
+			for _, s := range stacks {
+				if s.StackName == stack {
+					record = s
+				}
+			}
+			require.Equal(t, stack, record.StackName)
+			record.TemplateBody = template(logical, tc.before)
+			record.Resources = append(record.Resources, emulator.DeployedResource{LogicalID: logical, Type: tc.typ,
+				PhysicalID: logical, ARN: "arn:aws:ec2:us-east-1:123456789012:" + tc.slug + "/" + logical})
+			require.NoError(t, d.PersistStackForTest(ctx, record))
+			key := "123456789012/us-east-1/" + logical
+			require.NoError(t, state.Put(ctx, "cfn_stub", key, []byte(`{}`)))
+			return key
+		}
+		stubGone := func(t *testing.T, key string) {
+			t.Helper()
+			data, err := state.Get(ctx, "cfn_stub", key)
+			require.NoError(t, err)
+			assert.Nil(t, data, "the stub record is removed")
+		}
+
+		t.Run(tc.typ+" update", func(t *testing.T) {
+			logical := "Upd" + strconv.Itoa(i)
+			key := stubStack(t, "stub-upd-"+strconv.Itoa(i), logical)
+			result, err := d.UpdateStack(ctx, template(logical, tc.after), "stub-upd-"+strconv.Itoa(i), nil, emulator.CFNDeployOptions{})
+			require.NoError(t, err)
+			require.Equal(t, "UPDATE_COMPLETE", result.Status, result.StatusReason)
+			r := resourceByLogicalID(t, result, logical)
+			assert.Empty(t, r.Error)
+			assert.Regexp(t, regexp.MustCompile(tc.form), r.PhysicalID, "the update created the resource")
+			stubGone(t, key)
+		})
+		t.Run(tc.typ+" delete", func(t *testing.T) {
+			logical := "Del" + strconv.Itoa(i)
+			key := stubStack(t, "stub-del-"+strconv.Itoa(i), logical)
+			require.NoError(t, d.DeleteStack(ctx, "stub-del-"+strconv.Itoa(i)))
+			stubGone(t, key)
+		})
+	}
 }

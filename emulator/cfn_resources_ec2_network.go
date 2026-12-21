@@ -17,6 +17,12 @@ package emulator
 // every type, so the old resource's delete runs after the new one has already moved the subnet or
 // the VPC; each delete therefore checks that the subnet or VPC is still where this resource put it,
 // and leaves it alone otherwise.
+//
+// A stack deployed in lenient mode by a build that did not emulate these types recorded each as a
+// generic stub: its physical ID is its logical ID, and its only trace is a cfnStubNamespace record
+// (deployGenericStub). Every delete and update here reads such a record as a stub
+// ([cfnEC2NetworkStub]): a delete removes the stub record, and an update creates the resource
+// afresh, so the stub is deleted as a replaced resource is.
 
 import (
 	"context"
@@ -32,6 +38,79 @@ import (
 // 2.147483647e+09.
 func cfnScalarProp(v interface{}, cctx *cfnContext) string {
 	return cfnScalarString(cfnResolveStructured(v, cctx))
+}
+
+// cfnEC2NetworkStub reports whether dr is a stub record of one of this file's types: a physical ID
+// without the form the type's deploy gives it — the acl-, aclassoc-, dopt- or fl- ID, or an entry's
+// or a DHCP association's "|" form. A stub's physical ID is its logical ID, which is alphanumeric,
+// so it never has one. A record with no physical ID is a refused create, not a stub.
+func cfnEC2NetworkStub(dr DeployedResource) bool {
+	id := dr.PhysicalID
+	if id == "" {
+		return false
+	}
+	switch dr.Type {
+	case "AWS::EC2::NetworkAcl":
+		return !strings.HasPrefix(id, "acl-")
+	case "AWS::EC2::NetworkAclEntry":
+		return !strings.HasPrefix(id, "acl-") || strings.Count(id, "|") != 2
+	case "AWS::EC2::SubnetNetworkAclAssociation":
+		return !strings.HasPrefix(id, "aclassoc-")
+	case "AWS::EC2::DHCPOptions":
+		return !strings.HasPrefix(id, "dopt-")
+	case "AWS::EC2::VPCDHCPOptionsAssociation":
+		return !strings.Contains(id, "|")
+	case "AWS::EC2::FlowLog":
+		return !strings.HasPrefix(id, "fl-")
+	}
+	return false
+}
+
+// cfnEC2NetworkSequencedDeleter wraps one of this file's deletes so that a stub record
+// ([cfnEC2NetworkStub]) is deleted by removing its cfnStubNamespace record, the whole of what the
+// stub's deploy did, rather than by sending its logical ID to EC2.
+func cfnEC2NetworkSequencedDeleter(
+	del func(context.Context, *StackDeployer, DeployedResource, map[string]interface{}, *cfnContext, string) *CFNResourceDeletion,
+) func(context.Context, *StackDeployer, DeployedResource, map[string]interface{}, *cfnContext, string) *CFNResourceDeletion {
+	return func(ctx context.Context, d *StackDeployer, dr DeployedResource, props map[string]interface{},
+		cctx *cfnContext, streamID string,
+	) *CFNResourceDeletion {
+		if !cfnEC2NetworkStub(dr) {
+			return del(ctx, d, dr, props, cctx, streamID)
+		}
+		if err := d.deleteStubKey(ctx, dr, cctx); err != nil {
+			return &CFNResourceDeletion{LogicalID: dr.LogicalID, Type: dr.Type, Status: cfnDeleteFailed, Reason: err.Error()}
+		}
+		return nil
+	}
+}
+
+// cfnEC2NetworkDeleter is [cfnEC2NetworkSequencedDeleter] over a delete that is one request, which
+// build makes for a record that is neither a stub nor a refused create's, so it has the type's form.
+func cfnEC2NetworkDeleter(
+	build cfnDeleteRequestFunc,
+) func(context.Context, *StackDeployer, DeployedResource, map[string]interface{}, *cfnContext, string) *CFNResourceDeletion {
+	return cfnEC2NetworkSequencedDeleter(func(ctx context.Context, d *StackDeployer, dr DeployedResource,
+		props map[string]interface{}, cctx *cfnContext, streamID string,
+	) *CFNResourceDeletion {
+		if dr.PhysicalID == "" {
+			return nil
+		}
+		return d.dispatchResourceDelete(ctx, dr, build(d, dr, props, cctx), streamID)
+	})
+}
+
+// cfnEC2TagUpdater is the updater of a type whose one in-place property is Tags
+// ([StackDeployer.updateEC2Tags]). A stub record has no resource to tag, so create makes one.
+func cfnEC2TagUpdater(create cfnDeployFunc) cfnUpdateFunc {
+	return func(d *StackDeployer, ctx context.Context, logicalID string, prior DeployedResource,
+		props map[string]interface{}, changed []string, streamID string, cctx *cfnContext,
+	) (DeployedResource, float64, error) {
+		if cfnEC2NetworkStub(prior) {
+			return create(d, ctx, logicalID, props, streamID, cctx)
+		}
+		return d.updateEC2Tags(ctx, logicalID, prior, props, changed, streamID, cctx)
+	}
 }
 
 // cfnEC2TagSpecification adds a declaration's Tags to a create request as the TagSpecification.1
@@ -170,11 +249,15 @@ func (d *StackDeployer) deployEC2NetworkACLEntry(
 // replaces the whole rule: CidrBlock, Icmp, Ipv6CidrBlock, PortRange, Protocol and RuleAction are
 // "Update requires: No interruption". NetworkAclId, Egress and RuleNumber are Replacement, so the
 // rule replaced is the one the physical ID names. A member removed from the template is absent
-// from the rule afterwards, since the request carries the whole new declaration.
+// from the rule afterwards, since the request carries the whole new declaration. A stub record has
+// no rule to replace, so the entry is created.
 func (d *StackDeployer) updateEC2NetworkACLEntry(
 	ctx context.Context, logicalID string, prior DeployedResource,
 	props map[string]interface{}, _ []string, streamID string, cctx *cfnContext,
 ) (DeployedResource, float64, error) {
+	if cfnEC2NetworkStub(prior) {
+		return d.deployEC2NetworkACLEntry(ctx, logicalID, props, streamID, cctx)
+	}
 	dr := prior
 	dr.LogicalID = logicalID
 	dr.Error = ""
@@ -187,12 +270,10 @@ func (d *StackDeployer) updateEC2NetworkACLEntry(
 	return dr, cost, nil
 }
 
-// cfnNetworkACLEntryDeleter removes the rule the physical ID names.
+// cfnNetworkACLEntryDeleter removes the rule the physical ID names, "{acl}|{rule}|{egress}": a
+// record without that form is a stub, which [cfnEC2NetworkDeleter] deletes before this is called.
 func cfnNetworkACLEntryDeleter(_ *StackDeployer, dr DeployedResource, _ map[string]interface{}, _ *cfnContext) *AWSRequest {
-	parts := strings.Split(dr.PhysicalID, "|")
-	if len(parts) != 3 {
-		return nil
-	}
+	parts := strings.SplitN(dr.PhysicalID, "|", 3)
 	return &AWSRequest{Service: "ec2", Operation: "DeleteNetworkAclEntry", Headers: map[string]string{},
 		Params: map[string]string{
 			"Action": "DeleteNetworkAclEntry", "NetworkAclId": parts[0], "RuleNumber": parts[1], "Egress": parts[2],
@@ -518,9 +599,6 @@ func (d *StackDeployer) deployEC2FlowLog(
 
 // cfnFlowLogDeleter deletes the flow log through DeleteFlowLogs, whose FlowLogId is a list.
 func cfnFlowLogDeleter(_ *StackDeployer, dr DeployedResource, _ map[string]interface{}, _ *cfnContext) *AWSRequest {
-	if dr.PhysicalID == "" {
-		return nil
-	}
 	return &AWSRequest{Service: "ec2", Operation: "DeleteFlowLogs", Headers: map[string]string{},
 		Params: map[string]string{"Action": "DeleteFlowLogs", "FlowLogId.1": dr.PhysicalID}}
 }

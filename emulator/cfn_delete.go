@@ -230,12 +230,8 @@ var cfnResourceDeleters = map[string]cfnDeleteRequestFunc{
 	},
 	"AWS::EC2::SecurityGroupIngress": sgRuleDeleter("RevokeSecurityGroupIngress"),
 	"AWS::EC2::SecurityGroupEgress":  sgRuleDeleter("RevokeSecurityGroupEgress"),
-	// A VPC's network controls (#1735). The two association types are in cfnSequencedDeleters: each
-	// reads where the subnet or VPC is before undoing what the resource did.
-	"AWS::EC2::NetworkAcl":      queryDeleter("ec2", "DeleteNetworkAcl", "NetworkAclId"),
-	"AWS::EC2::NetworkAclEntry": cfnNetworkACLEntryDeleter,
-	"AWS::EC2::DHCPOptions":     queryDeleter("ec2", "DeleteDhcpOptions", "DhcpOptionsId"),
-	"AWS::EC2::FlowLog":         cfnFlowLogDeleter,
+	// A VPC's network controls (#1735) are in cfnSequencedDeleters, so a stub record an earlier
+	// build wrote can be deleted as one (cfnEC2NetworkSequencedDeleter).
 
 	// --- Load balancing -----------------------------------------------------
 	//

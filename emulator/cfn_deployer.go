@@ -1812,6 +1812,7 @@ func (d *StackDeployer) deploy(
 	if !rollback {
 		removed = cfnRemovedResources(baseline, tmpl, cctx)
 	}
+	replaced, removed = cfnNotHeldElsewhere(replaced, resources), cfnNotHeldElsewhere(removed, resources)
 	if deletions, reason := d.deleteSuperseded(ctx, base, replaced, removed, streamID); len(deletions) > 0 {
 		result.ResourceDeletions = deletions
 		result.StatusReason = reason

@@ -812,7 +812,10 @@ a new ID, and the first stayed behind.
   `RetainExceptOnCreate` keep it, outside the stack. Removed and replaced resources go in
   one sweep, in the reverse of the previous template's dependency order. A failed update
   deletes none of them: its rollback re-deploys the previous template, which still
-  declares them.
+  declares them. A removed resource that another logical ID now holds is not deleted. That
+  happens when a create converges on what already exists, so a resource renamed to a new
+  logical ID gets the old one's physical ID, as `AssociateDhcpOptions` and an identical
+  `CreateNetworkAclEntry` do. A rollback likewise leaves a resource the restored stack holds.
 
 A delete of a replaced or removed resource that fails does not fail the update. The stack
 still reports `UPDATE_COMPLETE`, with a status reason naming the resource that could not be
