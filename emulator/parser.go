@@ -136,7 +136,17 @@ func ParseAWSRequest(r *http.Request) (*AWSRequest, *RequestContext, error) {
 		}
 	}
 
-	operation := extractOperation(target, params, r.Method, r.URL.Path)
+	// A REST service names its operation by method and path alone, and its plugin dispatches on
+	// those, so the signals that name an RPC operation (an X-Amz-Target, an Action parameter, a
+	// Smithy RPC v2 "/operation/" path) are ignored for it. Honoring one would let a caller choose
+	// the operation authorization, metering, fault injection and the event log see while the plugin
+	// ran another: "DELETE /schedules/nightly?Action=GetSchedule" would be authorized as
+	// scheduler:GetSchedule and delete the schedule (#1787). resolveOperationName names the request
+	// from its method and path below, and an unresolvable one stays the verb.
+	operation := r.Method
+	if !isRESTProtocolService(service) {
+		operation = extractOperation(target, params, r.Method, r.URL.Path)
+	}
 	region := extractRegion(host, authHeader)
 
 	req := &AWSRequest{
@@ -627,9 +637,17 @@ func extractOperationFromPath(urlPath string) string {
 	return op
 }
 
+// isRESTProtocolService reports whether service is a built-in plugin whose protocol is REST-JSON
+// or REST-XML ([PluginRouting.REST]), so that its operation is named by method and path and by
+// nothing else (#1787).
+func isRESTProtocolService(service string) bool {
+	return pluginRouting[service].REST
+}
+
 // extractOperation determines the API operation from available signals, in
 // priority order: X-Amz-Target suffix, Action query/form parameter, Smithy
-// RPC v2 URL path, HTTP method.
+// RPC v2 URL path, HTTP method. ParseAWSRequest does not consult it for a REST
+// service ([isRESTProtocolService]).
 func extractOperation(target string, params map[string]string, method, urlPath string) string {
 	// 1. X-Amz-Target: "AmazonDynamoDB.GetItem" → "GetItem"
 	if target != "" {

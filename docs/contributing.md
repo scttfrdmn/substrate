@@ -186,7 +186,7 @@ drifting silently.
 
 | What | Where | Enforced by |
 |------|-------|-------------|
-| Routing identifiers (Display, Protocol, TargetPrefix, Hosts, SigningNames, Source) | `emulator/routing.go` `pluginRouting` | `routing_test.go` (both directions, and every host/signing name must parse to a registered plugin); `cmd/gen-service-reference` refuses a plugin with no entry |
+| Routing identifiers (Display, Protocol, REST, TargetPrefix, Hosts, SigningNames, Source) | `emulator/routing.go` `pluginRouting` | `routing_test.go` (both directions, and every host/signing name must parse to a registered plugin); `rest_operation_signals_test.go` (REST agrees with the vendored model, and every REST row has a decoy-signal test); `cmd/gen-service-reference` refuses a plugin with no entry |
 | Error protocol | `emulator/error_protocol.go` (e.g. `"elasticloadbalancing": errProtoQueryXML`) | `access_denied_code_test.go`; `unknownActionError` uses it to answer `InvalidAction`/`UnknownOperationException` |
 | Operation catalog | `make operation-catalog` regenerates `emulator/operation_catalog_gen.go` from each `HandleRequest` switch (on a variable named `op`, `action` or `operation`) | `make operation-catalog-check` |
 | Wire model (request validation) | `make wire-model-fetch` re-prunes the vendored botocore snapshot in `emulator/wiremodel` to the routed operations, then `make wire-model scheduler-query-model` regenerate the tables; a new plugin also needs a row in `pluginModels` (`cmd/gen-wire-model/plugins.go`) | `make wire-model-check`, which names a routed operation the snapshot lacks; `TestPluginModels_CoverEveryRoutedPlugin` |
