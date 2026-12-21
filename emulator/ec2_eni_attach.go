@@ -124,13 +124,19 @@ func (p *EC2Plugin) attachNetworkInterface(reqCtx *RequestContext, req *AWSReque
 }
 
 // detachNetworkInterface handles DetachNetworkInterface, by attachment ID. The instance's primary
-// interface ([ec2IsPrimaryPosition]) cannot be detached; any other is left available, keeping its
-// addresses. Force is accepted and changes nothing, since a substrate detach always completes.
+// interface ([ec2IsPrimaryPosition]) cannot be detached, nor can a requester-managed interface
+// ([ec2ManagedAttachmentDetachError]); any other is left available, keeping its addresses. Force
+// is accepted and changes nothing, since a substrate detach always completes.
 func (p *EC2Plugin) detachNetworkInterface(reqCtx *RequestContext, req *AWSRequest) (*AWSResponse, error) {
 	ctx := context.Background()
 	attachmentID := req.Params["AttachmentId"]
 	if attachmentID == "" {
 		return nil, ec2MissingParameter("AttachmentId")
+	}
+	// A requester-managed interface's attachment is the managing service's
+	// (ec2_requester_managed_eni.go).
+	if strings.HasPrefix(attachmentID, ec2ManagedAttachmentPrefix) {
+		return nil, ec2ManagedAttachmentDetachError()
 	}
 	if !ec2NetworkInterfaceAttachmentIDKind.wellFormed(attachmentID) {
 		return nil, ec2NetworkInterfaceAttachmentIDKind.malformedError(attachmentID)
@@ -176,8 +182,9 @@ func (p *EC2Plugin) detachNetworkInterface(reqCtx *RequestContext, req *AWSReque
 	return nil, ec2NetworkInterfaceAttachmentIDKind.notFoundError(attachmentID)
 }
 
-// deleteNetworkInterface handles DeleteNetworkInterface. An interface still attached is refused
-// with InvalidNetworkInterface.InUse; an available one is removed and its addresses released.
+// deleteNetworkInterface handles DeleteNetworkInterface. A requester-managed interface is refused
+// ([ec2RequesterManagedDeleteError]), and one still attached with InvalidNetworkInterface.InUse; an
+// available one is removed and its addresses released.
 func (p *EC2Plugin) deleteNetworkInterface(reqCtx *RequestContext, req *AWSRequest) (*AWSResponse, error) {
 	ctx := context.Background()
 	txn := p.beginAddrTxn(reqCtx)
@@ -185,6 +192,9 @@ func (p *EC2Plugin) deleteNetworkInterface(reqCtx *RequestContext, req *AWSReque
 	rec, err := p.requireNetworkInterface(reqCtx, "NetworkInterfaceId", req.Params["NetworkInterfaceId"])
 	if err != nil {
 		return nil, err
+	}
+	if rec.RequesterManaged {
+		return nil, ec2RequesterManagedDeleteError(rec.NetworkInterfaceID)
 	}
 	if rec.Status == "in-use" || rec.attached() {
 		return nil, ec2NetworkInterfaceInUseError(rec.NetworkInterfaceID)
@@ -204,7 +214,8 @@ func (p *EC2Plugin) deleteNetworkInterface(reqCtx *RequestContext, req *AWSReque
 // modifyNetworkInterfaceAttribute handles ModifyNetworkInterfaceAttribute for the four
 // attributes substrate records: Description.Value, SourceDestCheck.Value, SecurityGroupId.N and
 // Attachment.DeleteOnTermination (with Attachment.AttachmentId naming the interface's current
-// attachment). The others the request shape carries are accepted and not recorded.
+// attachment). The others the request shape carries are accepted and not recorded. A
+// requester-managed interface is refused ([ec2RequesterManagedModifyError]).
 //
 // Only the interface's record is written. An instance's groupSet is its primary interface's
 // groups, read from the interface ([ec2InstanceGroups]), so changing them changes what the
@@ -225,6 +236,9 @@ func (p *EC2Plugin) modifyNetworkInterfaceAttribute(reqCtx *RequestContext, req 
 		return nil, err
 	}
 	groups := indexedParams(req.Params, "SecurityGroupId.%d")
+	if current.RequesterManaged {
+		return nil, ec2RequesterManagedModifyError(len(groups) > 0)
+	}
 	if len(groups) > 0 {
 		if err := p.ec2CheckSecurityGroups(reqCtx, groups, current.VPCID); err != nil {
 			return nil, err

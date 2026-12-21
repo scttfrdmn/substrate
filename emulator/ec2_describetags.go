@@ -110,6 +110,7 @@ func ec2TagScanTargets() []ec2TagScanTarget {
 		{namespace: "subnet", resourceType: "subnet"},
 		{namespace: "volume", resourceType: "volume"},
 		{namespace: "vpc", resourceType: "vpc"},
+		{namespace: "vpce", resourceType: "vpc-endpoint"},
 		{namespace: "flowlog", resourceType: "vpc-flow-log"},
 		{namespace: "pcx", resourceType: ec2VpcPeeringResourceType, hidden: (*EC2Plugin).vpcPeeringTagsHidden},
 	}

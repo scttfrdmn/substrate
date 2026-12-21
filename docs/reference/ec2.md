@@ -32,12 +32,12 @@ generated — so a new `case` in the switch has to be given a row by hand.
 | CreateVpc | Stores `TagSpecification.N` scoped to `vpc` and `InstanceTenancy` (`default` or `dedicated`; anything else, `host` included, is `InvalidParameterValue`, since API_CreateVpc says host "cannot be used with this parameter"), both dropped before #1519. Renders the same VPC `DescribeVpcs` does, `ownerId`, `instanceTenancy` and `tagSet` included — see [Twelve describes gained filters](#twelve-describes-gained-filters). Creates the VPC's main route table and, as of [#1492](https://github.com/scttfrdmn/substrate/issues/1492), its security group named `default` — the self-referencing all-traffic ingress rule and the all-traffic egress rule to `0.0.0.0/0` — see [A VPC's dependents](#a-vpc-s-dependents). As of [#1614](https://github.com/scttfrdmn/substrate/issues/1614) it also creates the VPC's default network ACL and associates the VPC with the Region's default DHCP option set — see [Network ACLs, DHCP option sets and flow logs](#network-acls-dhcp-option-sets-and-flow-logs) |
 | CreateDefaultVpc | Creates the [default VPC](#the-default-vpc) and everything AWS creates with one; `DefaultVpcAlreadyExists` when the Region has one. Clears the tombstone a deleted default VPC leaves |
 | CreateDefaultSubnet | A `/20` default subnet in the named zone of the [default VPC](#the-default-vpc), by `AvailabilityZone` or `AvailabilityZoneId`; refuses with `DefaultVpcDoesNotExist`, `DefaultSubnetAlreadyExistsInAvailabilityZone` or `InvalidAvailabilityZone`. `Ipv6Native` is unread |
-| DescribeNetworkInterfaces | Every stored [network interface](#network-interfaces), available or attached — each instance's primary, the secondaries a launch creates and every `CreateNetworkInterface` — plus the interfaces of an instance recorded before interfaces were stored. Substrate mints none for a Lambda function or load balancer. [Explicit resource IDs](#explicit-resource-ids) (`InvalidNetworkInterfaceID.NotFound`/`.Malformed`); twenty-four filters evaluated, `tag:<key>` among them, and the rest inert, with [filter names checked](#one-rule-for-an-unrecognized-filter-name); paginates on `MaxResults`/`NextToken` over 5–1000 (#1519, #1522) |
+| DescribeNetworkInterfaces | Every stored [network interface](#network-interfaces), available or attached — each instance's primary, the secondaries a launch creates and every `CreateNetworkInterface` — the [requester-managed](#requester-managed-network-interfaces) ones a NAT gateway or an interface VPC endpoint holds — plus the interfaces of an instance, or a NAT gateway, recorded before interfaces were stored. Substrate mints none for a Lambda function or load balancer. [Explicit resource IDs](#explicit-resource-ids) (`InvalidNetworkInterfaceID.NotFound`/`.Malformed`); twenty-six filters evaluated, `requester-managed`, `requester-id` and `tag:<key>` among them, and the rest inert, with [filter names checked](#one-rule-for-an-unrecognized-filter-name); paginates on `MaxResults`/`NextToken` over 5–1000 (#1519, #1522) |
 | CreateNetworkInterface | An `available` interface in `SubnetId` (required and checked), with an address from the [subnet's allocator](#private-ip-addresses): `PrivateIpAddress`, the `PrivateIpAddresses.N` entry marked `Primary`, or the next free one; further `PrivateIpAddresses.N` and `SecondaryPrivateIpAddressCount` are secondary addresses. `SecurityGroupId.N`, or the VPC's `default` group; `Description`; `InterfaceType` (`efa-only` takes no address); `TagSpecification.N` scoped to `network-interface`. `ClientToken` makes the create idempotent and is echoed as `clientToken` — see [Network interfaces](#network-interfaces) (#1522) |
 | AttachNetworkInterface | Attaches an `available` interface in the instance's zone at `DeviceIndex` on `NetworkCardIndex`, answering an `eni-attach-` `attachmentId` and `networkCardIndex`; the attachment's `DeleteOnTermination` is `false`. An interface already attached is `InvalidNetworkInterface.InUse`, a device index the instance uses is `InvalidParameterValue`, and a terminated instance is `IncorrectInstanceState` — see [Network interfaces](#network-interfaces) (#1522) |
-| DetachNetworkInterface | By `AttachmentId` (`InvalidAttachmentID.NotFound`, `InvalidNetworkInterfaceAttachmentId.Malformed`); the interface goes `available`, keeps its addresses, and reports the attachment as `detached`. The primary — device index 0 on network card 0 — is `OperationNotPermitted`. `Force` is accepted and changes nothing (#1522) |
-| DeleteNetworkInterface | Deletes an `available` interface and releases its addresses; an attached one is `InvalidNetworkInterface.InUse` (#1522) |
-| ModifyNetworkInterfaceAttribute | `Description.Value`, `SourceDestCheck.Value`, `SecurityGroupId.N` (checked against the interface's VPC; on an instance's primary interface they are the instance's `groupSet` too) and `Attachment.AttachmentId` with `Attachment.DeleteOnTermination`; the other members are accepted and not recorded. An older instance's synthesized interfaces are stored on the first write naming one of them (#1522) |
+| DetachNetworkInterface | By `AttachmentId` (`InvalidAttachmentID.NotFound`, `InvalidNetworkInterfaceAttachmentId.Malformed`); the interface goes `available`, keeps its addresses, and reports the attachment as `detached`. The primary — device index 0 on network card 0 — is `OperationNotPermitted`, and so is a [requester-managed](#requester-managed-network-interfaces) interface's `ela-attach-` attachment (#1739). `Force` is accepted and changes nothing (#1522) |
+| DeleteNetworkInterface | Deletes an `available` interface and releases its addresses; an attached one is `InvalidNetworkInterface.InUse` (#1522), and a [requester-managed](#requester-managed-network-interfaces) one `InvalidParameterValue` (#1739) |
+| ModifyNetworkInterfaceAttribute | `Description.Value`, `SourceDestCheck.Value`, `SecurityGroupId.N` (checked against the interface's VPC; on an instance's primary interface they are the instance's `groupSet` too) and `Attachment.AttachmentId` with `Attachment.DeleteOnTermination`; the other members are accepted and not recorded. An older instance's synthesized interfaces are stored on the first write naming one of them (#1522). A [requester-managed](#requester-managed-network-interfaces) interface is `OperationNotPermitted` (#1739) |
 | DescribeVpcs | [Explicit resource IDs](#explicit-resource-ids); seven of fifteen filters, and [filter names are checked](#one-rule-for-an-unrecognized-filter-name); reports `state`, `ownerId`, `dhcpOptionsId` and `tagSet`. Paginates on `MaxResults`/`NextToken`, over the published 5–1000 range — see [One offset paginator, shared](#one-offset-paginator-shared) |
 | ModifyVpcAttribute | `VpcId` is required and checked ([Explicit resource IDs](#explicit-resource-ids)). `EnableDnsSupport.Value`, `EnableDnsHostnames.Value` and `EnableNetworkAddressUsageMetrics.Value` are read under the spellings the page publishes, and each is readable back through `DescribeVpcAttribute` ([#1151](https://github.com/scttfrdmn/substrate/issues/1151); until then the first two were read as `EnableDNSSupport.Value`/`EnableDNSHostnames.Value`, which no SDK sends, and every modify was discarded). One attribute per request, and hostnames only where DNS support is enabled ([#1554](https://github.com/scttfrdmn/substrate/issues/1554)) — see [VPC attributes and internet gateways](#vpc-attributes-and-internet-gateways) |
 | DescribeVpcAttribute | `VpcId` and `Attribute` are required; `Attribute` is one of `enableDnsSupport`, `enableDnsHostnames` and `enableNetworkAddressUsageMetrics` (`InvalidParameterValue` otherwise), and the response carries `vpcId` and that one attribute as `value` — the shape of the page's samples. A new VPC answers DNS support on and hostnames off; the [default VPC](#the-default-vpc) has both on. Network Address Usage metrics is a recorded flag: no metric is produced |
@@ -92,6 +92,14 @@ generated — so a new `case` in the switch has to be given a row by hand.
 | CreateFlowLogs | `ResourceType` `VPC`, `Subnet` or `NetworkInterface`; each resource must exist, or the whole request is its kind's `NotFound`. Validates the destination parameters as the page states them. A resource already holding a flow log with the same traffic type and destination is an `Unsuccessful` item carrying `FlowLogAlreadyExists`. Nothing is delivered — see [Network ACLs, DHCP option sets and flow logs](#network-acls-dhcp-option-sets-and-flow-logs) |
 | DescribeFlowLogs | `FlowLogId.N` narrows rather than asserts; **all eight** filters; `deliverLogsStatus` is `SUCCESS` and `flowLogStatus` `ACTIVE`. Paginates with no published range |
 | DeleteFlowLogs | An ID naming no flow log is a top-level `InvalidFlowLogId.NotFound`, and nothing is deleted |
+| CreateVpcEndpoint | A `Gateway` (the default) or `Interface` endpoint to a service in the [endpoint catalog](#vpc-endpoints-and-prefix-lists); an unknown service is `InvalidServiceName`, and a type the service does not offer `InvalidParameter`. A gateway endpoint writes a route to the service's prefix list into each `RouteTableId.N`; an interface endpoint creates a requester-managed interface in each `SubnetId.N`, one zone each (`DuplicateSubnetsInSameZone`), with `SecurityGroupId.N` or the VPC's default group. `PrivateDnsEnabled` defaults to `true` for an interface endpoint and needs the VPC's DNS attributes. `PolicyDocument`, `IpAddressType` `ipv4`, `DnsOptions.DnsRecordIpType`, `SubnetConfiguration.N.Ipv4` and `TagSpecification.N` scoped to `vpc-endpoint`. `ClientToken` makes the create idempotent and is echoed. Other endpoint types are `Unsupported` (#1718) |
+| DescribeVpcEndpoints | [Explicit resource IDs](#explicit-resource-ids) (`InvalidVpcEndpointId.NotFound`/`.Malformed`); **all nine** filters; derived `dnsEntrySet`. `state` is what the [seeded progression](#seeding-a-vpc-endpoint-progression) reports, taken before the filters run; a deleted endpoint is reported `deleted` once and then gone. `MaxResults` above 1000 answers 1000 (#1718) |
+| ModifyVpcEndpoint | `AddRouteTableId.N`/`RemoveRouteTableId.N` for a gateway endpoint, `AddSubnetId.N`/`RemoveSubnetId.N` and `AddSecurityGroupId.N`/`RemoveSecurityGroupId.N` for an interface one, and `PolicyDocument`, `ResetPolicy`, `PrivateDnsEnabled`, `IpAddressType` and `DnsOptions.DnsRecordIpType` for either; removing what the endpoint does not have is `InvalidParameter`. Restarts the seeded progression (#1718) |
+| DeleteVpcEndpoints | Removes each endpoint's routes and interfaces; an ID naming no endpoint is an `unsuccessful` item carrying `InvalidVpcEndpoint.NotFound` (#1718) |
+| DescribeVpcEndpointServices | The [endpoint catalog](#vpc-endpoints-and-prefix-lists) in the Region, one `ServiceDetail` per service and type; a `ServiceName.N` naming no service is `InvalidServiceName`; **all seven** filters (#1718) |
+| DescribePrefixLists | The Region's AWS-managed prefix lists, Amazon S3's and DynamoDB's, with `pl-` IDs derived from the Region and name; `InvalidPrefixListId.NotFound`/`.Malformed`; both filters (#1718) |
+| DescribeManagedPrefixLists | The same lists as `ManagedPrefixList`s owned by `AWS`, `create-complete` at version 1; `InvalidPrefixListID.NotFound`; **all three** filters; paginates over 1–100 (#1718) |
+| GetManagedPrefixListEntries | A list's CIDR blocks; `TargetVersion` other than 1 is `InvalidParameterValue` (#1718) |
 | CreateVolume | `TagSpecification.N` scoped to `volume`, validated [before the volume is written](#a-tagged-create-is-authorized-twice) — see [A volume carries tags](#a-volume-carries-tags). Exactly one of `AvailabilityZone`/`AvailabilityZoneId` and at least one of `Size`/`SnapshotId` are required, both refused with `InvalidParameterCombination`; a named snapshot is resolved, must be observed `completed` (`IncorrectState`), and sets the size floor — see [`CreateVolume` invents neither a size nor a zone](#createvolume-invents-neither-a-size-nor-a-zone). `VolumeType` defaults to `gp2`, and `Iops`/`Throughput` are stored without the per-type rules AWS publishes for them |
 | DescribeVolumes | [Explicit resource IDs](#explicit-resource-ids) — `VolumeId.N` [asserts existence](#which-selectors-assert-existence) as of [#731](https://github.com/scttfrdmn/substrate/issues/731), where it used to answer a superset; eleven of twenty filters, and [filter names are checked](#one-rule-for-an-unrecognized-filter-name); reports `tagSet` and the volume's `attachmentSet`. Paginates on `MaxResults`/`NextToken`, with **no published range** — so a floor of 1 and no ceiling, and `VolumeId.N` with `MaxResults` is `InvalidParameterCombination`, see [One offset paginator, shared](#one-offset-paginator-shared) |
 | DeleteVolume | `VolumeId` is required and checked ([Explicit resource IDs](#explicit-resource-ids)); an `in-use` volume is refused with `VolumeInUse`/400, and the record is deleted rather than marked, so the delete is **not** idempotent |
@@ -115,7 +123,7 @@ generated — so a new `case` in the switch has to be given a row by hand.
 | DescribeAddressesAttribute | The `domain-name` attribute, the one `Attribute` value the page publishes; any other is `InvalidParameterValue`. `AllocationId.N` is resolved as `DescribeAddresses` resolves it, and each address renders its `allocationId` and `publicIp` with no `ptrRecord`, because no reverse DNS is modelled. Paginates on `MaxResults`/`NextToken` over the published 1–1000 range ([#1736](https://github.com/scttfrdmn/substrate/issues/1736)) |
 | DisassociateAddress | `AssociationId` is resolved by scanning the region's addresses; the association is cleared and, where it named an instance, the instance's `publicIp` and `publicDnsName` are cleared with it. An `AssociationId` naming nothing answers `return=true` — which is **not** a divergence here: AWS publishes *"This is an idempotent operation. If you perform the operation more than once, Amazon EC2 doesn't return an error."* The page marks `AssociationId` `Required: No` while its own prose says *"This parameter is required"*, and substrate follows the prose only to the extent of reading it |
 | ReleaseAddress | `AllocationId` is required and checked; an address still associated is refused with `InvalidIPAddress.InUse`/400, which is why a release is preceded by a disassociate. The record is deleted rather than marked, so the release is **not** idempotent — a second one answers `InvalidAllocationID.NotFound` |
-| CreateNatGateway | `SubnetId` is required and checked ([Explicit resource IDs](#explicit-resource-ids)), and the VPC is taken from the subnet rather than the request. `TagSpecification.N` scoped to `natgateway`, validated [before the gateway is written](#a-tagged-create-is-authorized-twice). `ConnectivityType` defaults to `public`. A named `AllocationId` that resolves to no Elastic IP is `InvalidAllocationID.NotFound` (#1188). `PrivateIpAddress` is honored, and without it the gateway takes the subnet's next free address, through the [subnet's allocator](#private-ip-addresses); a deleted gateway releases it. `ClientToken` is echoed as `clientToken` and makes the create idempotent — see [Seeding a NAT gateway progression](#seeding-a-nat-gateway-progression). `state` is `available` unless a seed is in place, in which case the gateway is born `pending`. `networkInterfaceId` is not answered: no network interface is modeled |
+| CreateNatGateway | `SubnetId` is required and checked ([Explicit resource IDs](#explicit-resource-ids)), and the VPC is taken from the subnet rather than the request. `TagSpecification.N` scoped to `natgateway`, validated [before the gateway is written](#a-tagged-create-is-authorized-twice). `ConnectivityType` defaults to `public`. A named `AllocationId` that resolves to no Elastic IP is `InvalidAllocationID.NotFound` (#1188). `PrivateIpAddress` is honored, and without it the gateway takes the subnet's next free address, through the [subnet's allocator](#private-ip-addresses); a deleted gateway releases it. `ClientToken` is echoed as `clientToken` and makes the create idempotent — see [Seeding a NAT gateway progression](#seeding-a-nat-gateway-progression). `state` is `available` unless a seed is in place, in which case the gateway is born `pending`. The gateway holds its address on a [requester-managed network interface](#requester-managed-network-interfaces), which `natGatewayAddressSet` names as `networkInterfaceId` and `DeleteNatGateway` deletes (#1739) |
 | DescribeNatGateways | [Explicit resource IDs](#explicit-resource-ids); **all six** filters, and [filter names are checked](#one-rule-for-an-unrecognized-filter-name); reports `tagSet` when the gateway carries tags ([#1736](https://github.com/scttfrdmn/substrate/issues/1736)). Paginates on `MaxResults`/`NextToken`, over the published 5–1000 range — see [One offset paginator, shared](#one-offset-paginator-shared). `state` is what the [seeded progression](#seeding-a-nat-gateway-progression) reports, taken before the filters run, and a `failed` gateway carries `failureCode` and `failureMessage` |
 | DeleteNatGateway | `NatGatewayId` is required and checked ([Explicit resource IDs](#explicit-resource-ids)). The answer is `natGatewayId` alone, as published; the `state` element substrate used to add is on no page. The record settles `deleted` and is kept, so `DescribeNatGateways` keeps reporting it — as AWS does, though AWS stops after about an hour and substrate reports it for the life of the store. A seed's count reports `deleting` first ([Seeding a NAT gateway progression](#seeding-a-nat-gateway-progression)). A second delete answers again rather than refusing |
 | CreateVpcPeeringConnection | `VpcId` and `PeerVpcId` are required, and `VpcId` must name a VPC of the caller's. `PeerOwnerId` and `PeerRegion` default to the caller's account and Region, so a connection may cross both. The connection is born `pending-acceptance` with a 7-day `expirationTime`; an accepter VPC that does not exist, or whose CIDR block overlaps the requester's, makes it `failed`. A live connection already joining the two VPCs is `VpcPeeringConnectionAlreadyExists`. `TagSpecification.N` scoped to `vpc-peering-connection` tags the requester's copy; `RequesterPeeringConnectionOptions` takes the two multipath members — see [VPC peering connections](#vpc-peering-connections) |
@@ -230,6 +238,10 @@ one is refused on its neighbour — `tag:<key>` most conspicuously (see below).
 | DescribeNetworkAcls | `association.association-id`, `association.network-acl-id`, `association.subnet-id`, `default`, the ten `entry.*` filters, `network-acl-id`, `owner-id`, `tag-key`, `tag:<key>`, `vpc-id` — **all nineteen** | — |
 | DescribeDhcpOptions | `dhcp-options-id`, `key`, `owner-id`, `tag-key`, `tag:<key>`, `value` — **all six** | — |
 | DescribeFlowLogs | `deliver-log-status`, `flow-log-id`, `log-destination-type`, `log-group-name`, `resource-id`, `tag-key`, `tag:<key>`, `traffic-type` — **all eight** | — |
+| DescribeVpcEndpoints | `ip-address-type`, `service-name`, `service-region`, `tag-key`, `tag:<key>`, `vpc-endpoint-id`, `vpc-endpoint-state`, `vpc-endpoint-type`, `vpc-id` — **all nine** | — |
+| DescribeVpcEndpointServices | `owner`, `service-name`, `service-region`, `service-type`, `supported-ip-address-types`, `tag-key`, `tag:<key>` — **all seven** | — |
+| DescribePrefixLists | `prefix-list-id`, `prefix-list-name` — **both** | — |
+| DescribeManagedPrefixLists | `owner-id`, `prefix-list-id`, `prefix-list-name` — **all three** | — |
 | DescribeInternetGateways | `attachment.state`, `attachment.vpc-id`, `internet-gateway-id`, `owner-id`, `tag-key`, `tag:<key>` — **all six** | — |
 | DescribeKeyPairs | `fingerprint`, `key-name`, `key-pair-id`, `tag-key`, `tag:<key>` — **all five** | — |
 | DescribeAvailabilityZones | `region-name`, `state`, `zone-id`, `zone-name` | `group-long-name`, `group-name`, `message`, `opt-in-status`, `parent-zone-id`, `parent-zone-name`, `zone-type` |
@@ -1220,6 +1232,7 @@ route tables stayed listed, so a teardown in the wrong order passed here and fai
 | a route table | it exists and is not the VPC's main one |
 | a network ACL | it exists and is not the VPC's default one ([#1614](https://github.com/scttfrdmn/substrate/issues/1614)) |
 | a NAT gateway | its state is not `deleted` |
+| a VPC endpoint | it is not deleted ([#1718](https://github.com/scttfrdmn/substrate/issues/1718)) |
 | a network interface | it exists, attached or not |
 | an instance | its state is not `terminated` |
 | a VPC peering request to it from another account | it is `pending-acceptance` ([#1719](https://github.com/scttfrdmn/substrate/issues/1719)) |
@@ -1228,7 +1241,8 @@ Any of them is `DependencyViolation` / "The specified object has dependent resou
 client-error table's gloss — and nothing is written. Once none remains the VPC is deleted, and its
 `default` security group, main route table and default network ACL with it, along with its flow
 logs: "flow logs for deleted VPCs are eventually automatically removed". Dependents substrate does not store as
-records of their own — VPC endpoints, egress-only gateways — cannot hold a VPC here.
+records of their own, such as egress-only gateways, cannot hold a VPC here. A deleted VPC endpoint
+the VPC still records goes with it.
 
 A VPC peering connection follows the VPC Peering Guide's "Delete a VPC peering connection": "You
 cannot delete a VPC for which you have a pending-acceptance request from a VPC in another account.
@@ -1393,6 +1407,101 @@ automatically removed". Substrate removes them in the same `DeleteVpc`, since "e
 no delay a caller could observe. A subnet's flow logs are kept when the subnet is deleted, because
 no AWS source says what happens to them.
 
+## VPC endpoints and prefix lists
+
+**A VPC endpoint reaches an AWS service from inside a VPC**
+([#1718](https://github.com/scttfrdmn/substrate/issues/1718)). Substrate stores gateway and
+interface endpoints under `vpce:{account}/{region}/{vpce-id}` and reports what an API call can
+observe of one — its routes, its network interfaces, its DNS names, its state. No traffic flows
+through it, and its policy is stored, not enforced.
+
+**The endpoint catalog** is what `DescribeVpcEndpointServices` answers and what `ServiceName` must
+name: a fixed list of AWS services, each as `com.amazonaws.{region}.{service}` in every Region — among them `s3`
+and `dynamodb`, which offer both a `Gateway` and an `Interface` endpoint, and the interface services
+a private subnet reaches AWS through, such as `ssm`, `ssmmessages`, `ec2messages`, `ecr.api`,
+`ecr.dkr`, `logs`, `sts`, `kms`, `secretsmanager`, `sqs`, `sns` and `lambda`. Each service renders
+one `ServiceDetail` per type, owned by `amazon`, in every zone of the Region, with its
+`baseEndpointDnsNames` and, for an interface service that has one, its verified
+`privateDnsName`. A `ServiceName` the catalog does not hold is `InvalidServiceName` / "The Vpc
+Endpoint Service '…' does not exist", and a type the service does not offer `InvalidParameter` /
+"Endpoint type (Gateway) does not match available service types ([Interface]).", both EC2's
+observed wording (Stack Overflow 58699697; hashicorp/terraform-provider-aws#12551).
+
+**A gateway endpoint is a route.** Each route table it is associated with — `RouteTableId.N` at the
+create, `AddRouteTableId.N` at `ModifyVpcEndpoint` — gains a route to the service's prefix list
+with the endpoint as its target, the shape AWS reports:
+
+```xml
+<item>
+  <destinationPrefixListId>pl-2665dd6c</destinationPrefixListId>
+  <gatewayId>vpce-0a1b2c3d4e5f60718</gatewayId>
+  <state>active</state>
+  <origin>CreateRoute</origin>
+</item>
+```
+
+Removing the table from the endpoint, or deleting the endpoint, removes the route. A table that
+already routes the prefix list is `RouteAlreadyExists` / "route table rtb-… already has a route
+with destination-prefix-list-id pl-…", EC2's observed answer (eksctl-io/eksctl#2510). A
+`CreateRoute` naming a stored gateway or interface endpoint as its `VpcEndpointId` is
+`InvalidParameter`, since that target is "Supported for Gateway Load Balancer endpoints only"; see
+[Route targets](#route-targets).
+
+**An interface endpoint is a set of network interfaces**, one per subnet, each in its own zone: a
+second subnet in a zone the endpoint already serves is `DuplicateSubnetsInSameZone`, EC2's observed
+answer (terraform-aws-modules/terraform-aws-vpc#451). Each interface is
+[requester-managed](#requester-managed-network-interfaces), takes its subnet's next free address
+or the one `SubnetConfiguration.N.Ipv4` names, and carries the endpoint's security groups — the
+VPC's `default` group when the request names none. `ModifyVpcEndpoint` adds and removes interfaces
+with the subnets, and changes every interface's groups with the endpoint's.
+
+**Its DNS names are derived, not stored**, from the endpoint's ID and zones: a regional name such as
+`{vpce-id}-{suffix}.ssm.{region}.vpce.amazonaws.com`, a zonal name per zone with `-{zone}` after the
+suffix, each in the Region's `vpce.amazonaws.com` hosted zone, and — with private DNS enabled — the service's own name, such as
+`ssm.{region}.amazonaws.com`. `PrivateDnsEnabled` defaults to `true` for an interface endpoint, as
+the AWS CLI's `create-vpc-endpoint` example answers, and to `false` for a service that has no
+private DNS name. Enabling it needs the VPC's `enableDnsSupport` and `enableDnsHostnames`, and a
+second endpoint in the VPC claiming the same name is refused; both refusals are `InvalidParameter`
+with EC2's observed messages (hashicorp/terraform-provider-aws#37694, #17269).
+
+**Lifecycle.** Unseeded, an endpoint is `available` from its create answer on, and its routes and
+interfaces exist at once. `DeleteVpcEndpoints` removes them at once and marks the endpoint deleted:
+the next `DescribeVpcEndpoints` that includes it reports it `deleted`, and the one after that
+answers as if it did not exist — `InvalidVpcEndpointId.NotFound`. That is the sequence
+Terraform's delete waiter polls through. `DeleteVpcEndpoints` answers an ID naming no endpoint
+with an `unsuccessful` item, `InvalidVpcEndpoint.NotFound`, and deletes the rest. A seed makes
+`pending`, `deleting` and the failure outcomes observable — see
+[Seeding a VPC endpoint progression](#seeding-a-vpc-endpoint-progression). A live endpoint holds
+its VPC against `DeleteVpc`; see [A VPC's dependents](#a-vpc-s-dependents).
+
+**`ClientToken`.** A retry of `CreateVpcEndpoint` with the same token and parameters answers the
+endpoint first created and creates nothing; one with different parameters is
+`IdempotentParameterMismatch`, as for [a launch](#a-client-token-makes-a-launch-idempotent).
+
+**Prefix lists.** `DescribePrefixLists` answers the Region's two AWS-managed lists,
+`com.amazonaws.{region}.s3` and `com.amazonaws.{region}.dynamodb`, and `DescribeManagedPrefixLists`
+the same two as managed lists owned by `AWS`, at version 1. A list's `pl-` ID is derived from the
+Region and name, so it is the same on every read and in every account. The CIDR blocks are a few
+of the service's published ranges, the same in every Region: enough for a security group rule or
+a route to name the list, not a copy of `ip-ranges.json`. `GetManagedPrefixListEntries` answers
+them. Customer-managed prefix lists are not modeled.
+
+| Request | Answer |
+|---|---|
+| `VpcEndpointType` `GatewayLoadBalancer`, `Resource`, `ServiceNetwork` or `Tunnel` | `Unsupported`; substrate models none of them |
+| any other unknown `VpcEndpointType` | `InvalidVpcEndpointType` |
+| a `Gateway` endpoint with `SubnetId.N` or `SecurityGroupId.N`, an `Interface` one with `RouteTableId.N` | `InvalidParameter` |
+| a route table or subnet in another VPC | `InvalidParameter` |
+| `ModifyVpcEndpoint` removing a route table, subnet or group the endpoint does not have | `InvalidParameter` |
+| a `PolicyDocument` that is not JSON | `InvalidParameterValue` |
+| `IpAddressType` `ipv6` or `dualstack`, or a `ServiceRegion` other than the request's | `Unsupported` |
+
+The messages in the table are substrate's own, but for `InvalidVpcEndpointType`, which carries the
+client-error table's gloss; no page publishes the others.
+
+**Compatibility.** The eight operations were not routed before, so a request naming them was
+refused as unsupported.
+
 ## VPC attributes and internet gateways
 
 **`ModifyVpcAttribute` takes one attribute per request** ([#1554](https://github.com/scttfrdmn/substrate/issues/1554)). The page:
@@ -1444,7 +1553,7 @@ stores and renders each under its own `Route` element:
 | `CarrierGatewayId` | `carrierGatewayId` | no |
 | `CoreNetworkArn` | `coreNetworkArn` | no |
 | `OdbNetworkArn` | `odbNetworkArn` | no |
-| `VpcEndpointId` | `gatewayId`, because `Route` publishes no `vpcEndpointId` member | no |
+| `VpcEndpointId` | `gatewayId`, because `Route` publishes no `vpcEndpointId` member | a Gateway Load Balancer endpoint only: one naming a stored gateway or interface [VPC endpoint](#vpc-endpoints-and-prefix-lists) is `InvalidParameter` (#1718) |
 
 A target substrate does not store is recorded as sent. A target that does not exist is refused
 with its NotFound code. A target that exists but cannot carry traffic is stored `blackhole`, which
@@ -1931,6 +2040,44 @@ same IDs.
 `DescribeNetworkInterfaces` reports it. A launch naming a `NetworkInterfaceId` that no
 `CreateNetworkInterface` made is refused with `InvalidNetworkInterfaceID.NotFound`. A teardown
 must delete a kept interface before its subnet, VPC or security group.
+
+### Requester-managed network interfaces
+
+**A NAT gateway and an interface VPC endpoint hold network interfaces of their own**
+([#1739](https://github.com/scttfrdmn/substrate/issues/1739)). Each is a stored interface, so
+`DescribeNetworkInterfaces` reports it and it holds its subnet's address, its subnet and its VPC
+like any other. It is `in-use`, `requesterManaged` `true`, and attached at device index 1 through
+an `ela-attach-` attachment whose `instanceOwnerId` is `amazon-aws`, the shape EC2 reports for a
+NAT gateway's interface (aws/aws-sdk-java-v2#5691):
+
+| Holder | `interfaceType` | `description` | `requesterId` |
+|---|---|---|---|
+| NAT gateway | `nat_gateway` | `Interface for NAT Gateway nat-…` | `213236389121` |
+| interface VPC endpoint | `vpc_endpoint` | `VPC Endpoint Interface vpce-…` | `727180483921` |
+
+A NAT gateway's interface carries no security group and has `sourceDestCheck` off. Its ID is the
+gateway's `networkInterfaceId` in `natGatewayAddressSet`. `CreateNatGateway` mints it, and
+`DeleteNatGateway` deletes it and releases its address. A NAT gateway recorded before it held one
+reads as if it always had: `DescribeNetworkInterfaces` reports an interface derived from the
+gateway's ID, and its `networkInterfaceId` names that interface.
+
+The EC2 User Guide: "you can't perform the following actions on a requester-managed network
+interface: Modify network interface attributes; Attach or detach the network interface", and "When
+you delete the resource associated with a requester-managed network interface, the AWS service
+detaches the network interface and deletes it." Tags are allowed.
+
+| Request | Answer | Source |
+|---|---|---|
+| `DetachNetworkInterface` naming an `ela-attach-` attachment | `OperationNotPermitted` / "You are not allowed to manage 'ela-attach' attachments." | observed (boto/boto3#2218) |
+| `DeleteNetworkInterface` | `InvalidParameterValue` / "Network interface 'eni-…' is currently in use." | observed (AWS re:Post) |
+| `ModifyNetworkInterfaceAttribute` changing the groups | `OperationNotPermitted` / "The security group can not be modified for this type of interface" | the Lambda troubleshooting guide |
+| `ModifyNetworkInterfaceAttribute` changing anything else | `OperationNotPermitted` | the message is substrate's own |
+
+The `requester-managed` filter matches on the interface, and `requester-id` on its service's
+account.
+
+**Compatibility.** A NAT gateway's interface now appears in `DescribeNetworkInterfaces`, so a test
+counting a VPC's interfaces counts it, and it cannot be detached, deleted or modified.
 
 ## Security group tags and rules
 
@@ -3765,6 +3912,9 @@ string, so substrate mirrors each pair exactly:
 | Image (AMI) | `InvalidAMIID.NotFound` | `InvalidAMIID.Malformed` |
 | Elastic IP allocation | `InvalidAllocationID.NotFound` | — |
 | NAT gateway | `InvalidNatGatewayID.NotFound` | `NatGatewayMalformed` |
+| VPC endpoint | `InvalidVpcEndpointId.NotFound` | `InvalidVpcEndpointId.Malformed` |
+| Prefix list (`DescribePrefixLists`) | `InvalidPrefixListId.NotFound` | `InvalidPrefixListId.Malformed` |
+| Managed prefix list | `InvalidPrefixListID.NotFound` | `InvalidPrefixListId.Malformed` |
 
 AMIs are the one family whose absence code names no ID — `InvalidAMIID.NotFound` is
 "The specified AMI doesn't exist" — the mirror image of the cross-naming snapshots
@@ -5248,6 +5398,41 @@ which it would then start. The code is `IncorrectInstanceState` / `400`, whose p
 description is the general rule this is an instance of ("The instance is in an incorrect state for
 the requested action"); neither operation page publishes an error of its own, so the message text
 is substrate's.
+
+## Seeding a VPC endpoint progression
+
+Terraform's `aws_vpc_endpoint` waits for an endpoint it creates or modifies to leave `pending`,
+and for one it deletes to pass through `deleting` and `deleted`; AWS's `CreateVpcEndpoint` sample
+for an interface endpoint answers `pending`. Substrate settles the record at once, so a seed makes
+the transitions observable, on the rules every progression shares
+([How a progression is seeded](/reference/concepts/seeds-and-replay#how-a-progression-is-seeded)):
+
+```bash
+# Every endpoint reports pending for two observations after its create or modify, then available;
+# after a delete, deleting for two, then deleted.
+curl -X POST http://localhost:4566/v1/ec2/vpc-endpoint-state \
+  -d '{"vpcEndpointId":"*","pendingObservations":2}'
+
+# Fail one endpoint after a pending observation, with a lastError of the test's choosing.
+curl -X POST http://localhost:4566/v1/ec2/vpc-endpoint-state \
+  -d '{"vpcEndpointId":"vpce-0abc123","pendingObservations":1,"finalState":"failed",
+       "failureCode":"InsufficientCapacity","failureMessage":"no capacity in the zone"}'
+
+curl -X DELETE 'http://localhost:4566/v1/ec2/vpc-endpoint-state?vpcEndpointId=vpce-0abc123'
+curl -X DELETE http://localhost:4566/v1/ec2/vpc-endpoint-state
+```
+
+- **The default count is zero**, so an unseeded endpoint reads `available` from its create on.
+- **`state`** is `pending`, its default, or `pendingAcceptance`; **`finalState`** is `available`,
+  its default, or `pendingAcceptance`, `failed`, `rejected`, `expired` or `partial` — values of
+  `VpcEndpoint.state` a consumer's wait loop has to handle.
+- **`failureCode` and `failureMessage`** are accepted only with `finalState` `failed`, and render
+  as the endpoint's `lastError`; a failed endpoint with neither carries no `lastError`. Both are
+  the test's own: the API reference publishes no codes for them.
+- **What counts as an observation** is a `DescribeVpcEndpoints` that includes the endpoint, taken
+  before the `vpc-endpoint-state` filter runs. `CreateVpcEndpoint` and a `ClientToken` retry only
+  peek. `CreateVpcEndpoint` and `ModifyVpcEndpoint` start the countdown, and `DeleteVpcEndpoints`
+  restarts it.
 
 ## Seeding a Spot placement score
 

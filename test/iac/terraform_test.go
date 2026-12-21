@@ -97,6 +97,7 @@ var tfAddresses = []string{
 	"aws_sqs_queue.jobs",
 	"aws_subnet.main",
 	"aws_vpc.main",
+	"aws_vpc_endpoint.s3", // the VPC's gateway endpoint to S3 (#1718)
 }
 
 // terraformBinary returns the Terraform CLI to run: SUBSTRATE_IAC_TERRAFORM if set
@@ -315,6 +316,17 @@ func assertTerraformResources(t *testing.T, ts *emulator.TestServer) {
 		"/clusters/substrate-tf-eks/node-groups/workers", "", nil, "")
 	if status != 200 || !strings.Contains(body, `"status":"ACTIVE"`) {
 		t.Errorf("DescribeNodegroup: %d %s", status, body)
+	}
+
+	// The S3 gateway endpoint is a route to the S3 prefix list in the main route table (#1718).
+	status, body = ec2Query(t, ts, "Action=DescribeVpcEndpoints&Filter.1.Name=service-name&Filter.1.Value.1=com.amazonaws."+iacRegion+".s3")
+	endpointID := xmlElement(body, "vpcEndpointId")
+	if status != 200 || endpointID == "" || xmlElement(body, "state") != "available" {
+		t.Fatalf("DescribeVpcEndpoints: %d %s", status, body)
+	}
+	status, body = ec2Query(t, ts, "Action=DescribeRouteTables&Filter.1.Name=route.gateway-id&Filter.1.Value.1="+endpointID)
+	if status != 200 || !strings.Contains(body, "<destinationPrefixListId>pl-") {
+		t.Errorf("DescribeRouteTables: no route to the endpoint: %d %s", status, body)
 	}
 }
 

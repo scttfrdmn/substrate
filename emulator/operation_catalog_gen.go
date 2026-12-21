@@ -6,7 +6,7 @@
 // router does not route; `make operation-catalog-check` fails when the projection is
 // stale. See cmd/gen-operation-catalog for why this is generated and not declared (#1095).
 //
-// 74 plugins, 1390 routed operations.
+// 74 plugins, 1398 routed operations.
 //
 // Regenerate with `make operation-catalog`.
 
@@ -459,6 +459,7 @@ var routedOperations = map[string][]string{
 		"CreateTags",
 		"CreateVolume",
 		"CreateVpc",
+		"CreateVpcEndpoint",
 		"CreateVpcPeeringConnection",
 		"DeleteDhcpOptions",
 		"DeleteFleets",
@@ -480,6 +481,7 @@ var routedOperations = map[string][]string{
 		"DeleteTags",
 		"DeleteVolume",
 		"DeleteVpc",
+		"DeleteVpcEndpoints",
 		"DeleteVpcPeeringConnection",
 		"DeregisterImage",
 		"DescribeAddresses",
@@ -500,10 +502,12 @@ var routedOperations = map[string][]string{
 		"DescribeKeyPairs",
 		"DescribeLaunchTemplateVersions",
 		"DescribeLaunchTemplates",
+		"DescribeManagedPrefixLists",
 		"DescribeNatGateways",
 		"DescribeNetworkAcls",
 		"DescribeNetworkInterfaces",
 		"DescribePlacementGroups",
+		"DescribePrefixLists",
 		"DescribeRegions",
 		"DescribeRouteTables",
 		"DescribeSecurityGroupRules",
@@ -516,6 +520,8 @@ var routedOperations = map[string][]string{
 		"DescribeTags",
 		"DescribeVolumes",
 		"DescribeVpcAttribute",
+		"DescribeVpcEndpointServices",
+		"DescribeVpcEndpoints",
 		"DescribeVpcPeeringConnections",
 		"DescribeVpcs",
 		"DetachInternetGateway",
@@ -524,6 +530,7 @@ var routedOperations = map[string][]string{
 		"DisassociateAddress",
 		"DisassociateRouteTable",
 		"GetDefaultCreditSpecification",
+		"GetManagedPrefixListEntries",
 		"GetSpotPlacementScores",
 		"ImportKeyPair",
 		"ModifyDefaultCreditSpecification",
@@ -536,6 +543,7 @@ var routedOperations = map[string][]string{
 		"ModifySnapshotAttribute",
 		"ModifySubnetAttribute",
 		"ModifyVpcAttribute",
+		"ModifyVpcEndpoint",
 		"ModifyVpcPeeringConnectionOptions",
 		"RebootInstances",
 		"RegisterImage",

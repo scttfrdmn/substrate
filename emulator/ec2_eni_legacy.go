@@ -151,7 +151,8 @@ func (p *EC2Plugin) ec2InterfacesByInstance(acct, region string) (*ec2InterfaceI
 	}
 	idx := &ec2InterfaceIndex{byInstance: map[string][]EC2NetworkInterfaceRecord{}, legacy: legacy}
 	for _, rec := range all {
-		if rec.attached() {
+		// A requester-managed interface's attachment names no instance.
+		if rec.attached() && rec.Attachment.InstanceID != "" {
 			idx.byInstance[rec.Attachment.InstanceID] = append(idx.byInstance[rec.Attachment.InstanceID], rec)
 		}
 	}
@@ -213,19 +214,32 @@ func ec2InstanceGroups(inst EC2Instance, idx *ec2InterfaceIndex) []string {
 }
 
 // requireInterfaceRecord reads the interface eniID names: the stored record, or the interface an
-// older build's instance reports for it, synthesized. Nothing is written.
+// older build's instance or NAT gateway reports for it, synthesized. Nothing is written.
 func (p *EC2Plugin) requireInterfaceRecord(reqCtx *RequestContext, eniID string) (EC2NetworkInterfaceRecord, bool, error) {
-	rec, found, err := p.loadNetworkInterface(context.Background(), reqCtx.AccountID, reqCtx.Region, eniID)
+	ctx := context.Background()
+	rec, found, err := p.loadNetworkInterface(ctx, reqCtx.AccountID, reqCtx.Region, eniID)
 	if err != nil || found {
 		return rec, found, err
 	}
 	_, legacy, err := p.legacyInstanceReporting(reqCtx, func(l EC2NetworkInterfaceRecord) bool {
 		return l.NetworkInterfaceID == eniID
 	})
-	if err != nil || legacy == nil {
+	if err != nil {
 		return EC2NetworkInterfaceRecord{}, false, err
 	}
-	return *legacy, true, nil
+	if legacy != nil {
+		return *legacy, true, nil
+	}
+	natInterfaces, err := p.ec2LegacyNatInterfaces(ctx, reqCtx)
+	if err != nil {
+		return EC2NetworkInterfaceRecord{}, false, err
+	}
+	for _, nat := range natInterfaces {
+		if nat.NetworkInterfaceID == eniID {
+			return nat, true, nil
+		}
+	}
+	return EC2NetworkInterfaceRecord{}, false, nil
 }
 
 // legacyInstanceReporting finds the live older instance whose unstored interfaces include one

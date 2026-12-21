@@ -70,15 +70,15 @@ type ec2NatGatewayProgression struct {
 var ec2NatGatewayStates = []string{"pending", "failed", "available", "deleting", "deleted"}
 
 // ec2NatFailureMessages maps each failureCode API_NatGateway publishes to the failureMessage it
-// publishes for it, verbatim, with the placeholder identifiers {alloc}, {vpc} and {subnet} that
-// [ec2NatGatewayProgression.observation] fills in. InternalError's network interface is one
-// substrate does not model, so its placeholder is left as the page prints it.
+// publishes for it, verbatim, with the placeholder identifiers {alloc}, {vpc}, {subnet} and {eni}
+// that [ec2NatGatewayProgression.observation] fills in. {eni} is the gateway's requester-managed
+// interface (ec2_requester_managed_eni.go), where the page prints eni-xxxxxxxx.
 var ec2NatFailureMessages = map[string]string{
 	"InsufficientFreeAddressesInSubnet": "Subnet has insufficient free addresses to create this NAT gateway",
 	"Gateway.NotAttached":               "Network {vpc} has no Internet gateway attached",
 	"InvalidAllocationID.NotFound":      "Elastic IP address {alloc} could not be associated with this NAT gateway",
 	"Resource.AlreadyAssociated":        "Elastic IP address {alloc} is already associated",
-	"InternalError":                     "Network interface eni-xxxxxxxx, created and used internally by this NAT gateway is in an invalid state. Please try again.",
+	"InternalError":                     "Network interface {eni}, created and used internally by this NAT gateway is in an invalid state. Please try again.",
 	"InvalidSubnetID.NotFound":          "The specified subnet {subnet} does not exist or could not be found.",
 }
 
@@ -148,6 +148,7 @@ func (seed ec2NatGatewayProgression) observation(gw EC2NATGateway, seen int) ec2
 			"{alloc}", ec2OrPlaceholder(gw.AllocationID, "eipalloc-xxxxxxxx"),
 			"{vpc}", ec2OrPlaceholder(gw.VPCID, "vpc-xxxxxxxx"),
 			"{subnet}", ec2OrPlaceholder(gw.SubnetID, "subnet-xxxxxxxx"),
+			"{eni}", ec2NatInterfaceID(gw),
 		).Replace(ec2NatFailureMessages[code])
 	}
 	return ec2NatObservation{State: state, FailureCode: code, FailureMessage: message}

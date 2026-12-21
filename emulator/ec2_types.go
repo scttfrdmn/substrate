@@ -1014,6 +1014,11 @@ type EC2NATGateway struct {
 	// PrivateIP is the private IPv4 address of the NAT gateway.
 	PrivateIP string `json:"private_ip"`
 
+	// NetworkInterfaceID is the requester-managed network interface holding PrivateIP
+	// (ec2_requester_managed_eni.go). A gateway an older build recorded carries none, and reports
+	// the interface [ec2LegacyNatInterfaceID] derives.
+	NetworkInterfaceID string `json:"network_interface_id,omitempty"`
+
 	// State is the NAT gateway state: "pending", "available", "deleting", "deleted".
 	State string `json:"state"`
 

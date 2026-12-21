@@ -543,6 +543,10 @@ func ec2TagWriteTakesSGMu(id string) bool {
 	switch prefix {
 	case "vpc", "subnet", "sg", "sgr", "acl", "rtb", "dopt", "fl", "pcx":
 		return true
+	case "vpce":
+		// A VPC endpoint: its modify and delete rewrite it, and DescribeVpcEndpoints removes a
+		// deleted one, under sgMu (#1718).
+		return true
 	default:
 		return false
 	}

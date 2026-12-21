@@ -10,12 +10,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - EC2: VPC peering connections across accounts and Regions — create, accept, reject, delete, describe, modify options — with seeded transitions and routes to them (#1719).
+- EC2: gateway and interface VPC endpoints create, describe, modify and delete, with prefix-list routes, endpoint interfaces, a service catalog, AWS-managed prefix lists and seeded states (#1718).
 - EKS: new plugin (40 operations) for clusters, name-only node groups, Fargate profiles, add-ons, access entries and OIDC configs, with seeded lifecycles, six `AWS::EKS::*` CloudFormation types and three IAM managed policies (#1716).
 - S3 Control: new plugin for account Block Public Access, which S3 enforces, access points with policies, tagging and `AWS::S3::AccessPoint`; actions authorize as `s3:` (#1717).
+
+### Fixed
+
+- EC2: NAT gateways and interface endpoints hold requester-managed network interfaces, which `DescribeNetworkInterfaces` reports and detach, delete and modify refuse (#1739).
 
 ### Compatibility
 
 - EC2: a route naming a `pcx-` connection that does not exist is `InvalidVpcPeeringConnectionID.NotFound`, and a route to one reports `blackhole` until the connection is `active`; a pending peering request from another account holds the accepter's VPC against `DeleteVpc` (#1719).
+- EC2: count a NAT gateway's requester-managed interface wherever a test counts `DescribeNetworkInterfaces` results, and re-record an event log holding a `CreateNatGateway`, whose answer now names `networkInterfaceId` (#1739).
 
 ## [v0.136.0] - 2026-12-20
 

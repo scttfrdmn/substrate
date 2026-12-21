@@ -48,6 +48,16 @@ resource "aws_security_group" "app" {
   tags = local.tags
 }
 
+# A gateway endpoint to Amazon S3 on the VPC's main route table (#1718), which writes the
+# route to the S3 prefix list that keeps the subnet's S3 traffic inside the VPC.
+resource "aws_vpc_endpoint" "s3" {
+  vpc_id            = aws_vpc.main.id
+  service_name      = "com.amazonaws.${var.region}.s3"
+  vpc_endpoint_type = "Gateway"
+  route_table_ids   = [aws_vpc.main.main_route_table_id]
+  tags              = merge(local.tags, { Name = "${var.name}-s3" })
+}
+
 # --- Network controls (#1614) -------------------------------------------------
 # The default network ACL every VPC comes with, a custom ACL with an inline rule and
 # a standalone one, a DHCP option set associated with the VPC, and a flow log. Each
