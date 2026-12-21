@@ -6,7 +6,7 @@
 // router does not route; `make operation-catalog-check` fails when the projection is
 // stale. See cmd/gen-operation-catalog for why this is generated and not declared (#1095).
 //
-// 72 plugins, 1336 routed operations.
+// 73 plugins, 1350 routed operations.
 //
 // Regenerate with `make operation-catalog`.
 
@@ -1243,6 +1243,22 @@ var routedOperations = map[string][]string{
 		"SelectObjectContent",
 		"UploadPart",
 		"UploadPartCopy",
+	},
+	"s3control": {
+		"CreateAccessPoint",
+		"DeleteAccessPoint",
+		"DeleteAccessPointPolicy",
+		"DeletePublicAccessBlock",
+		"GetAccessPoint",
+		"GetAccessPointPolicy",
+		"GetAccessPointPolicyStatus",
+		"GetPublicAccessBlock",
+		"ListAccessPoints",
+		"ListTagsForResource",
+		"PutAccessPointPolicy",
+		"PutPublicAccessBlock",
+		"TagResource",
+		"UntagResource",
 	},
 	"sagemaker": {
 		"CreateApp",

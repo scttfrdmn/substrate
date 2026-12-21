@@ -86,7 +86,7 @@ func (a *AuthController) authzResourceAccountContext(condCtx map[string]string, 
 		return
 	}
 	condCtx["aws:ResourceAccount"] = acct
-	if req.Service == "s3" {
+	if req.Service == "s3" || req.Service == s3controlNamespace {
 		condCtx["s3:ResourceAccount"] = acct
 	}
 }

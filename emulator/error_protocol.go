@@ -119,9 +119,9 @@ const (
 var serviceErrorProtocols = map[string]awsErrorProtocol{
 	// Query and REST-XML.
 	//
-	// cloudfront and route53 are REST-XML like S3 but stay here deliberately:
-	// their real error documents are <ErrorResponse>, so the Query shape is
-	// already byte-correct for them. Only S3 returns a bare <Error>.
+	// cloudfront, route53 and s3control are REST-XML like S3 but stay here
+	// deliberately: their real error documents are <ErrorResponse>, so the Query
+	// shape is already byte-correct for them. Only S3 returns a bare <Error>.
 	"autoscaling":          errProtoQueryXML,
 	"cloudformation":       errProtoQueryXML,
 	"cloudfront":           errProtoQueryXML,
@@ -132,6 +132,7 @@ var serviceErrorProtocols = map[string]awsErrorProtocol{
 	"rds":                  errProtoQueryXML,
 	"redshift":             errProtoQueryXML,
 	"route53":              errProtoQueryXML,
+	"s3control":            errProtoQueryXML,
 	"ses":                  errProtoQueryXML,
 	"sns":                  errProtoQueryXML,
 	"sts":                  errProtoQueryXML,
@@ -270,22 +271,7 @@ func errorProtocolFor(service, contentType string) awsErrorProtocol {
 	if strings.HasPrefix(contentType, "application/x-amz-json") {
 		wire = WireJSONRPC
 	}
-	return unclassifiedErrorProtocol(service, wire, false)
-}
-
-// restXMLServices names the services whose model declares the rest-xml protocol and
-// which have no serviceErrorProtocols entry, keyed by the name a request to them
-// resolves to (see unclassifiedErrorProtocol). Of botocore 1.44.10's 445 service models four declare rest-xml —
-// cloudfront, route53, s3 and s3control — and the first three are emulated, so the one
-// left is S3 Control, whose endpoint prefix is "s3-control" (its signing name is "s3";
-// see extractServiceFromHost).
-//
-// The set is hand-written rather than generated because the vendored snapshot in
-// emulator/wiremodel holds only the models behind routed plugins, so it cannot name a
-// service substrate does not emulate. A new rest-xml model in a botocore refresh is the
-// event that would change it.
-var restXMLServices = map[string]bool{
-	"s3-control": true,
+	return unclassifiedErrorProtocol(wire, false)
 }
 
 // unclassifiedErrorProtocol classifies the error envelope for a service with no
@@ -306,10 +292,11 @@ var restXMLServices = map[string]bool{
 //
 // What is left is REST, and a REST-JSON request is indistinguishable from a REST-XML one:
 // a REST call names its operation by method and path, and either may carry any body or
-// none. The service decides that one, through restXMLServices, and REST-JSON — the
-// protocol of 265 of botocore's 445 models — answers for the rest, with the code in the
-// X-Amzn-ErrorType header the REST-JSON parsers read first (#1614).
-func unclassifiedErrorProtocol(service string, wire WireProtocol, action bool) awsErrorProtocol {
+// none. REST-JSON — the protocol of 265 of botocore's 445 models — answers, with the code
+// in the X-Amzn-ErrorType header the REST-JSON parsers read first (#1614). Of the four
+// models that declare rest-xml (cloudfront, route53, s3 and s3control), every one is
+// emulated and has a serviceErrorProtocols entry, so none reaches this classification.
+func unclassifiedErrorProtocol(wire WireProtocol, action bool) awsErrorProtocol {
 	switch wire {
 	case WireRPCV2CBOR:
 		return errProtoRPCV2CBOR
@@ -318,9 +305,6 @@ func unclassifiedErrorProtocol(service string, wire WireProtocol, action bool) a
 	case WireQuery:
 	}
 	if action {
-		return errProtoQueryXML
-	}
-	if restXMLServices[service] {
 		return errProtoQueryXML
 	}
 	return errProtoRESTJSON
@@ -343,7 +327,7 @@ func errorProtocolForAWSRequest(req *AWSRequest) awsErrorProtocol {
 	if proto, ok := serviceErrorProtocols[req.Service]; ok {
 		return proto
 	}
-	return unclassifiedErrorProtocol(req.Service, req.Protocol, req.Params["Action"] != "")
+	return unclassifiedErrorProtocol(req.Protocol, req.Params["Action"] != "")
 }
 
 // errorProtocolForRequest returns the error protocol for a service, letting the request
@@ -363,7 +347,7 @@ func errorProtocolForRequest(service string, r *http.Request) awsErrorProtocol {
 		contentType = r.Header.Get("Content-Type")
 	}
 	if _, registered := serviceErrorProtocols[service]; !registered && r != nil {
-		return unclassifiedErrorProtocol(service, detectWireProtocol(r), requestNamesAction(r))
+		return unclassifiedErrorProtocol(detectWireProtocol(r), requestNamesAction(r))
 	}
 	if r != nil && multiProtocolServices[service] {
 		switch detectWireProtocol(r) {

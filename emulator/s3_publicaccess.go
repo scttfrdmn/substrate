@@ -36,16 +36,114 @@ func s3AccessDeniedResponse() *AWSResponse {
 	return s3ErrorResponse("AccessDenied", "Access Denied", http.StatusForbidden)
 }
 
-// s3LoadPublicAccessBlock returns a bucket's Block Public Access configuration,
-// or nil when the bucket has none.
+// s3LoadPublicAccessBlock returns a bucket's own Block Public Access configuration,
+// or nil when the bucket has none. The account-level configuration is combined with it
+// by [S3Plugin.s3EffectivePublicAccessBlock], not here, because GetPublicAccessBlock
+// reports the bucket's own setting alone.
 //
-// A nil return must behave exactly as substrate did before enforcement existed:
-// an unconfigured bucket accepts a public ACL and a public policy, which is both
-// what real S3 does for a bucket outside an account-level or organization-level
-// setting and what keeps the #446 tests — written against the record-only
-// behavior — passing unchanged.
+// A nil return, with no account-level setting either, accepts a public ACL and a
+// public policy, which is what real S3 does for a bucket outside an account-level or
+// organization-level setting.
 func (p *S3Plugin) s3LoadPublicAccessBlock(ctx context.Context, bucket string) (*S3PublicAccessBlockConfiguration, error) {
-	raw, err := p.state.Get(ctx, s3Namespace, s3PublicAccessBlockKey(bucket))
+	return s3LoadBucketPublicAccessBlock(ctx, p.state, bucket)
+}
+
+// s3AccountPublicAccessBlockKey is the state key, in the s3 namespace, holding an account's Block
+// Public Access configuration, which S3 Control's PutPublicAccessBlock writes (#1717). It sits
+// beside the bucket-level key ([s3PublicAccessBlockKey]) because the S3 plugin reads both on every
+// write either governs.
+func s3AccountPublicAccessBlockKey(account string) string {
+	return "account_public_access_block:" + account
+}
+
+// s3LoadAccountPublicAccessBlock returns an account's Block Public Access configuration, or nil
+// when the account has none or account is empty.
+func s3LoadAccountPublicAccessBlock(ctx context.Context, state StateManager, account string) (*S3PublicAccessBlockConfiguration, error) {
+	if account == "" {
+		return nil, nil
+	}
+	raw, err := state.Get(ctx, s3Namespace, s3AccountPublicAccessBlockKey(account))
+	if err != nil {
+		return nil, fmt.Errorf("get account public access block: %w", err)
+	}
+	if raw == nil {
+		return nil, nil
+	}
+	var cfg S3PublicAccessBlockConfiguration
+	if err := json.Unmarshal(raw, &cfg); err != nil {
+		return nil, fmt.Errorf("unmarshal account public access block: %w", err)
+	}
+	return &cfg, nil
+}
+
+// s3MostRestrictivePublicAccessBlock combines configurations setting by setting, so a setting is
+// on when any of them turns it on: "If the block public access settings for the access point,
+// bucket, or account differ, then Amazon S3 applies the most restrictive combination of the access
+// point, bucket, and account settings" (S3 User Guide, Blocking public access). Nil entries are
+// skipped, and the result is nil when every entry is.
+func s3MostRestrictivePublicAccessBlock(cfgs ...*S3PublicAccessBlockConfiguration) *S3PublicAccessBlockConfiguration {
+	var out *S3PublicAccessBlockConfiguration
+	for _, cfg := range cfgs {
+		if cfg == nil {
+			continue
+		}
+		if out == nil {
+			out = &S3PublicAccessBlockConfiguration{}
+		}
+		out.BlockPublicAcls = out.BlockPublicAcls || cfg.BlockPublicAcls
+		out.IgnorePublicAcls = out.IgnorePublicAcls || cfg.IgnorePublicAcls
+		out.BlockPublicPolicy = out.BlockPublicPolicy || cfg.BlockPublicPolicy
+		out.RestrictPublicBuckets = out.RestrictPublicBuckets || cfg.RestrictPublicBuckets
+	}
+	return out
+}
+
+// s3BucketOwnerAccount returns the account that created bucket, from its record, or "" when the
+// bucket has no record or a record written before the field existed.
+func s3BucketOwnerAccount(ctx context.Context, state StateManager, bucket string) (string, error) {
+	raw, err := state.Get(ctx, s3Namespace, "bucket:"+bucket)
+	if err != nil {
+		return "", fmt.Errorf("get bucket: %w", err)
+	}
+	if raw == nil {
+		return "", nil
+	}
+	var b S3Bucket
+	if err := json.Unmarshal(raw, &b); err != nil {
+		return "", fmt.Errorf("unmarshal bucket: %w", err)
+	}
+	return b.AccountID, nil
+}
+
+// s3EffectivePublicAccessBlock returns the Block Public Access settings in force for a write to
+// bucket: the bucket's own configuration combined with its owner's account-level one, the most
+// restrictive setting winning ([s3MostRestrictivePublicAccessBlock]). It is nil when neither
+// exists.
+//
+// The account is the bucket's owner, not the caller: "When Amazon S3 receives a request to access a
+// bucket or an object, it determines whether the bucket or the bucket owner's account has a block
+// public access setting applied". A bucket whose record names no owner is governed by its own
+// configuration alone.
+func (p *S3Plugin) s3EffectivePublicAccessBlock(ctx context.Context, bucket string) (*S3PublicAccessBlockConfiguration, error) {
+	bucketCfg, err := p.s3LoadPublicAccessBlock(ctx, bucket)
+	if err != nil {
+		return nil, err
+	}
+	owner, err := s3BucketOwnerAccount(ctx, p.state, bucket)
+	if err != nil {
+		return nil, err
+	}
+	accountCfg, err := s3LoadAccountPublicAccessBlock(ctx, p.state, owner)
+	if err != nil {
+		return nil, err
+	}
+	return s3MostRestrictivePublicAccessBlock(bucketCfg, accountCfg), nil
+}
+
+// s3LoadBucketPublicAccessBlock is [S3Plugin.s3LoadPublicAccessBlock] for a caller holding the
+// state rather than the S3 plugin, which S3 Control's access point policy check is.
+func s3LoadBucketPublicAccessBlock(ctx context.Context, state StateManager, bucket string) (*S3PublicAccessBlockConfiguration, error) {
+	raw, err := state.Get(ctx, s3Namespace, s3PublicAccessBlockKey(bucket))
 	if err != nil {
 		return nil, fmt.Errorf("get public access block: %w", err)
 	}
@@ -59,29 +157,52 @@ func (p *S3Plugin) s3LoadPublicAccessBlock(ctx context.Context, bucket string) (
 	return &cfg, nil
 }
 
-// s3BlocksPublicACLs reports whether a bucket's configuration rejects a public
-// ACL, and s3BlocksPublicPolicy whether it rejects a public bucket policy.
+// s3BlocksPublicACLs reports whether the settings in force for a bucket reject a public
+// ACL, and s3BlocksPublicPolicy whether they reject a public bucket policy.
 //
-// Both read the bucket's own configuration. Block Public Access has no
-// per-object setting — "Amazon S3 doesn't support block public access settings on
-// a per-object basis" — so PutObjectAcl consults the bucket that holds the
-// object.
+// Both read [S3Plugin.s3EffectivePublicAccessBlock]: the bucket's own configuration and its
+// owner's account-level one. Block Public Access has no per-object setting — "Amazon S3 doesn't
+// support block public access settings on a per-object basis" — so PutObjectAcl consults the
+// bucket that holds the object.
 func (p *S3Plugin) s3BlocksPublicACLs(ctx context.Context, bucket string) (bool, error) {
-	cfg, err := p.s3LoadPublicAccessBlock(ctx, bucket)
+	cfg, err := p.s3EffectivePublicAccessBlock(ctx, bucket)
 	if err != nil {
 		return false, err
 	}
 	return cfg != nil && cfg.BlockPublicAcls, nil
 }
 
-// s3BlocksPublicPolicy reports whether a bucket's configuration rejects a public
+// s3BlocksPublicPolicy reports whether the settings in force for a bucket reject a public
 // bucket policy. See [S3Plugin.s3BlocksPublicACLs].
 func (p *S3Plugin) s3BlocksPublicPolicy(ctx context.Context, bucket string) (bool, error) {
-	cfg, err := p.s3LoadPublicAccessBlock(ctx, bucket)
+	cfg, err := p.s3EffectivePublicAccessBlock(ctx, bucket)
 	if err != nil {
 		return false, err
 	}
 	return cfg != nil && cfg.BlockPublicPolicy, nil
+}
+
+// s3AccountBlocksPublicCreateACL returns the 403 for a CreateBucket whose ACL is public when the
+// creating account blocks public ACLs, or nil. "If this setting is applied to an account, then PUT
+// Bucket calls fail if the request includes a public ACL" (BlockPublicAcls, S3 User Guide, Blocking
+// public access); a bucket-level configuration cannot exist before the bucket does, so the
+// account's is the only one consulted.
+func (p *S3Plugin) s3AccountBlocksPublicCreateACL(ctx context.Context, account string, acl *S3AccessControlList,
+	headers map[string]string) (*AWSResponse, error) {
+	if acl == nil {
+		return nil, nil
+	}
+	cfg, err := s3LoadAccountPublicAccessBlock(ctx, p.state, account)
+	if err != nil {
+		return nil, err
+	}
+	if cfg == nil || !cfg.BlockPublicAcls {
+		return nil, nil
+	}
+	if s3ACLIsPublic(*acl) || s3GrantHeadersArePublic(headers) {
+		return s3AccessDeniedResponse(), nil
+	}
+	return nil, nil
 }
 
 // s3PublicACLDenied returns the 403 to send when a bucket blocks public ACLs and
@@ -303,6 +424,15 @@ func s3StatementIsPublic(stmt *PolicyStatement) bool {
 // qualifying condition keys, so a service other than S3 can apply the same
 // definition without S3's own keys qualifying its policies.
 func policyStatementIsPublic(stmt *PolicyStatement, qualifyingKeys map[string]bool) bool {
+	return policyStatementIsPublicPinnedBy(stmt, qualifyingKeys, s3ConditionPinsAccess)
+}
+
+// policyStatementIsPublicPinnedBy is [policyStatementIsPublic] with the rule that decides
+// whether a qualifying key's values pin access supplied by the caller. An access point
+// policy needs its own ([s3AccessPointConditionPinsAccess]), because the one wildcard a
+// bucket policy may carry in s3:DataAccessPointArn makes an access point policy public.
+func policyStatementIsPublicPinnedBy(stmt *PolicyStatement, qualifyingKeys map[string]bool,
+	pins func(key string, values []string) bool) bool {
 	// Only an Allow can grant public access; a Deny narrows. Effect is compared
 	// case-insensitively because IAM accepts "Allow" and "allow" alike.
 	if !strings.EqualFold(stmt.Effect, "Allow") {
@@ -325,7 +455,7 @@ func policyStatementIsPublic(stmt *PolicyStatement, qualifyingKeys map[string]bo
 			if !qualifyingKeys[strings.ToLower(key)] {
 				continue
 			}
-			if s3ConditionPinsAccess(key, vals) {
+			if pins(key, vals) {
 				return false
 			}
 		}

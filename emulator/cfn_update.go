@@ -81,6 +81,7 @@ var cfnResourceUpdaters = map[string]cfnUpdateFunc{
 	"AWS::SNS::Topic":            (*StackDeployer).updateSNSTopic,
 	"AWS::S3::Bucket":            (*StackDeployer).updateS3Bucket,
 	"AWS::S3::BucketPolicy":      (*StackDeployer).updateS3BucketPolicy,
+	"AWS::S3::AccessPoint":       (*StackDeployer).updateS3AccessPoint,
 	"AWS::CloudWatch::Dashboard": (*StackDeployer).updateCloudWatchDashboard,
 	"AWS::KMS::Key":              (*StackDeployer).updateKMSKey,
 	"AWS::EC2::SecurityGroup":    (*StackDeployer).updateEC2SecurityGroup,

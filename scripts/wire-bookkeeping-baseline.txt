@@ -352,6 +352,8 @@ emulator/route53_types.go	Route53HostedZone	AccountID	AccountID
 emulator/s3_types.go	S3Bucket	AccountID	account_id
 emulator/s3_types.go	S3Bucket	EverTagged	ever_tagged,omitempty
 emulator/s3_types.go	S3Bucket	Region	region
+emulator/s3control_types.go	S3AccessPoint	AccountID	account_id
+emulator/s3control_types.go	S3AccessPoint	Region	region
 emulator/sagemaker_plugin.go	SageMakerApp	AccountID	AccountID
 emulator/sagemaker_plugin.go	SageMakerApp	Region	Region
 emulator/sagemaker_plugin.go	SageMakerTrainingJob	AccountID	AccountID

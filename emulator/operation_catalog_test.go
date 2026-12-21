@@ -29,11 +29,11 @@ const (
 	// place. Updating this figure is the deliberate half of adding or removing an
 	// operation; `make operation-catalog` regenerates the catalog and this test then says
 	// by how much the total moved.
-	routedOperationTotal = 1336
+	routedOperationTotal = 1350
 
 	// routedPluginTotal is the number of plugins RegisterDefaultPlugins registers. The
 	// coverage matrix in docs/services.md reports the same figure from the same source.
-	routedPluginTotal = 72
+	routedPluginTotal = 73
 )
 
 // registeredPluginNames boots the default registry and returns the names it files plugins
@@ -112,6 +112,7 @@ func TestOperationCatalog_ReportsTheOperationsTheDispatchSwitchRoutes(t *testing
 		"cloudformation":       20,
 		"lambda":               42,
 		"fis":                  17,
+		"s3control":            14,
 	}
 	for service, want := range counts {
 		assert.Len(t, emulator.RoutedOperations(service), want, "%s", service)
@@ -125,6 +126,7 @@ func TestOperationCatalog_ReportsTheOperationsTheDispatchSwitchRoutes(t *testing
 		"organizations":        "CreateAccount",
 		"config":               "PutConfigurationRecorder",
 		"elasticloadbalancing": "CreateLoadBalancer",
+		"s3control":            "GetAccessPointPolicyStatus",
 
 		// CloudFront's GetInvalidation is routed by a strings.HasPrefix guard ahead of the
 		// switch, because parseCloudFrontOperation encodes the invalidation id into the

@@ -31,7 +31,7 @@ onUnmounted(() => window.removeEventListener('hashchange', redirect))
 ## Coverage matrix
 
 <!-- BEGIN GENERATED COVERAGE MATRIX -->
-Substrate ships **72 built-in service plugins** routing **1336 operations**. This
+Substrate ships **73 built-in service plugins** routing **1350 operations**. This
 section is generated from the plugin registry and the operation catalog
 (`make docs-reference`), so the counts and the plugin list cannot drift from the
 implementation: the catalog is itself generated from each plugin's dispatch switch
@@ -103,23 +103,24 @@ shape, as AWS's own per-verb `es:ESHttp*` actions reflect.
 | 53 | [Redshift Data API](/reference/redshift-data) | `redshift-data` | JSON | 3 |
 | 54 | [Route 53](/reference/route53) | `route53` | REST/XML | 19 |
 | 55 | [S3](/reference/s3) | `s3` | REST/XML | 68 |
-| 56 | [SageMaker](/reference/sagemaker) | `sagemaker` | JSON | 10 |
-| 57 | [EventBridge Scheduler](/reference/scheduler) | `scheduler` | REST/JSON | 12 |
-| 58 | [Secrets Manager](/reference/secretsmanager) | `secretsmanager` | JSON | 16 |
-| 59 | [Cloud Map](/reference/servicediscovery) | `servicediscovery` | CBOR / JSON | 26 |
-| 60 | [Service Quotas](/reference/servicequotas) | `servicequotas` | JSON | 9 |
-| 61 | [SES](/reference/ses) | `ses` | Query | 21 |
-| 62 | [SES v2](/reference/sesv2) | `sesv2` | REST/JSON | 5 |
-| 63 | [SNS](/reference/sns) | `sns` | Query | 18 |
-| 64 | [SQS](/reference/sqs) | `sqs` | JSON | 17 |
-| 65 | [SSM](/reference/ssm) | `ssm` | JSON | 15 |
-| 66 | [SSO / Identity Store](/reference/sso) | `sso` | JSON | 12 |
-| 67 | [Step Functions](/reference/states) | `states` | JSON | 18 |
-| 68 | [STS](/reference/sts) | `sts` | Query | 5 |
-| 69 | [Resource Groups Tagging](/reference/tagging) | `tagging` | CBOR / JSON | 3 |
-| 70 | [Timestream](/reference/timestream) | `timestream` | JSON | 12 |
-| 71 | [Transfer Family](/reference/transfer) | `transfer` | JSON | 12 |
-| 72 | [WAFv2](/reference/wafv2) | `wafv2` | JSON | 13 |
+| 56 | [S3 Control](/reference/s3control) | `s3control` | REST/XML | 14 |
+| 57 | [SageMaker](/reference/sagemaker) | `sagemaker` | JSON | 10 |
+| 58 | [EventBridge Scheduler](/reference/scheduler) | `scheduler` | REST/JSON | 12 |
+| 59 | [Secrets Manager](/reference/secretsmanager) | `secretsmanager` | JSON | 16 |
+| 60 | [Cloud Map](/reference/servicediscovery) | `servicediscovery` | CBOR / JSON | 26 |
+| 61 | [Service Quotas](/reference/servicequotas) | `servicequotas` | JSON | 9 |
+| 62 | [SES](/reference/ses) | `ses` | Query | 21 |
+| 63 | [SES v2](/reference/sesv2) | `sesv2` | REST/JSON | 5 |
+| 64 | [SNS](/reference/sns) | `sns` | Query | 18 |
+| 65 | [SQS](/reference/sqs) | `sqs` | JSON | 17 |
+| 66 | [SSM](/reference/ssm) | `ssm` | JSON | 15 |
+| 67 | [SSO / Identity Store](/reference/sso) | `sso` | JSON | 12 |
+| 68 | [Step Functions](/reference/states) | `states` | JSON | 18 |
+| 69 | [STS](/reference/sts) | `sts` | Query | 5 |
+| 70 | [Resource Groups Tagging](/reference/tagging) | `tagging` | CBOR / JSON | 3 |
+| 71 | [Timestream](/reference/timestream) | `timestream` | JSON | 12 |
+| 72 | [Transfer Family](/reference/transfer) | `transfer` | JSON | 12 |
+| 73 | [WAFv2](/reference/wafv2) | `wafv2` | JSON | 13 |
 <!-- END GENERATED COVERAGE MATRIX -->
 
 ---

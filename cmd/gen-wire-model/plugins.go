@@ -86,6 +86,7 @@ var pluginModels = []pluginModel{
 	{plugin: "redshift-data", models: []string{"redshift-data"}},
 	{plugin: "route53", models: []string{"route53"}},
 	{plugin: "s3", models: []string{"s3"}},
+	{plugin: "s3control", models: []string{"s3control"}},
 	{plugin: "sagemaker", models: []string{"sagemaker"}},
 	{plugin: "scheduler", models: []string{"scheduler"}},
 	{plugin: "secretsmanager", models: []string{"secretsmanager"}},

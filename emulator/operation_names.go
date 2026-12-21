@@ -119,6 +119,10 @@ var operationResolvers = map[string]func(req *AWSRequest) string{
 		op, _ := parseRoute53Operation(requestMethod(req), req.Path)
 		return op
 	},
+	"s3control": func(req *AWSRequest) string {
+		op, _ := parseS3ControlOperation(requestMethod(req), req.Path)
+		return op
+	},
 	"scheduler": func(req *AWSRequest) string {
 		return parseSchedulerOperation(requestMethod(req), req.Path)
 	},

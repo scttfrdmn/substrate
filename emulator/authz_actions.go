@@ -160,6 +160,7 @@ var iamServices = map[string]iamService{
 	"redshift-data":    {prefix: "redshift-data"},
 	"route53":          {prefix: "route53"},
 	"s3":               {prefix: "s3", actions: s3OperationActions, fromRequest: s3VersionedOperations},
+	"s3control":        {prefix: "s3", actions: s3controlOperationActions},
 	"sagemaker":        {prefix: "sagemaker"},
 	"scheduler":        {prefix: "scheduler"},
 	"secretsmanager":   {prefix: "secretsmanager"},

@@ -90,7 +90,7 @@ what each client now gets.
 
 ### Plugins that are deliberately not addressable three ways
 
-Three rows cannot assert all three signals, and say so in prose rather than being
+Four rows cannot assert all three signals, and say so in prose rather than being
 skipped:
 
 - **`apigatewayv2`** shares `apigateway`'s endpoint host *and* signing name, and neither
@@ -98,6 +98,13 @@ skipped:
 - **`execute-api`** is addressed by a host whose first label is the API's ID — data, not
   a service name — so the match is on the `execute-api` label. There is no service model;
   this is the runtime endpoint, which no SDK-generated client calls.
+- **`s3control`** signs for `s3`, which is S3's signing name, so the row records no signing
+  name. Its own host (`{AccountId}.s3-control.{region}.amazonaws.com`) routes to it, but a client
+  pointed at a custom endpoint sends `{AccountId}.localhost`, where the account ID sits in the
+  label a virtual-hosted bucket would. On a non-`amazonaws.com` host, a request signed for `s3`
+  whose path begins `/v20180820/` (every s3control `requestUri` does) and which carries the
+  `x-amz-account-id` header (which no S3 operation sends) is S3 Control; anything else stays S3,
+  so a path-style request to a bucket named `v20180820` is still S3 (#1717).
 - **`opensearch`** is data-plane only. A managed domain's host and a Serverless
   collection's host both carry the resource name ahead of the `es`/`aoss` label, and the
   OpenSearch Serverless control-plane target prefix names operations substrate does not
@@ -173,6 +180,7 @@ resolve, so it fails in the client with a connection error and never reaches sub
 | Cloud Map (`servicediscovery`) | `DiscoverInstances`, `DiscoverInstancesRevision` | `data-` |
 | Step Functions (`states`) | `StartSyncExecution` | `sync-` |
 | Omics | the workflow-run operations | `workflows-` |
+| S3 Control (`s3control`) | every operation substrate routes | `{AccountId}.`, which cannot be turned off (below) |
 
 Turn the prefix off in the client. Substrate routes these operations by credential scope and
 operation, not by host, so nothing else changes.
@@ -181,6 +189,12 @@ operation, not by host, so nothing else changes.
   `config`.
 - **aws-sdk-go-v2:** call the operation with a context from
   `smithyhttp.DisableEndpointHostPrefix(ctx, true)` (`github.com/aws/smithy-go/transport/http`).
+
+S3 Control is the exception: every operation substrate routes carries the prefix `{AccountId}.`,
+and neither switch turns it off, because the SDKs build it into the endpoint itself. Point the
+client at `http://localhost:<port>` rather than `127.0.0.1`, so it sends
+`123456789012.localhost:<port>`, which resolves to the loopback address on macOS and on Linux with
+systemd-resolved. See [Pointing a client at substrate](/reference/s3control#pointing-a-client-at-substrate).
 
 ## An operation substrate does not implement
 

@@ -2870,7 +2870,9 @@ resource type", so a partial cut is what AWS itself describes rather than a shor
 published list. [#819](https://github.com/scttfrdmn/substrate/issues/819) keeps the list in one
 place; it is split per service when one is picked up.
 
-**Every type that had a tagging surface and no stamp now has both.** The missing piece for twelve of
+**Every type that had a tagging surface and no stamp now has both, except an S3 access point**,
+whose tags S3 Control reads and writes but which neither the stamp nor the tagging API reaches yet
+([#1782](https://github.com/scttfrdmn/substrate/issues/1782)). The missing piece for twelve of
 them was never a resolver arm alone but an arm in that shared *writer*, so the same gap also meant the
 Resource Groups Tagging API could not tag them: one defect with two symptoms, closed as
 [#835](https://github.com/scttfrdmn/substrate/issues/835) a row at a time — ECS's service and task

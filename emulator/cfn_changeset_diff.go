@@ -77,6 +77,12 @@ var cfnChangeAttributes = []string{
 var cfnRecreationProperties = map[string]map[string]string{
 	"AWS::S3::Bucket":       {"BucketName": "Always", "BucketNamePrefix": "Always", "BucketNamespace": "Always"},
 	"AWS::S3::BucketPolicy": {"Bucket": "Always"},
+	// The page gives PublicAccessBlockConfiguration "No interruption", but S3 Control has no
+	// operation that changes it after the access point is created; see cfn_resources_s3control.go.
+	"AWS::S3::AccessPoint": {
+		"Bucket": "Always", "BucketAccountId": "Always", "Name": "Always", "VpcConfiguration": "Always",
+		"PublicAccessBlockConfiguration": "Always",
+	},
 	// #1605's CDK types, each from its own page's "Update requires" lines. A route's table and
 	// destination identify it; every other route property is No interruption (ReplaceRoute). An
 	// association's RouteTableId is No interruption (ReplaceRouteTableAssociation). Every

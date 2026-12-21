@@ -173,7 +173,11 @@ func TestPluginRouting_RowsAreComplete(t *testing.T) {
 			assert.NotEmpty(t, route.Protocol, "row must name the protocol the plugin speaks")
 			assert.NotEmpty(t, route.Source, "row must cite where its identifiers were read from")
 			assert.NotEmpty(t, route.Hosts, "row must give at least one example endpoint host")
-			assert.NotEmpty(t, route.SigningNames, "row must give at least one SigV4 signing name")
+			if len(route.SigningNames) == 0 {
+				assert.NotEmpty(t, route.Why,
+					"a row with no SigV4 signing name of its own must explain which plugin its "+
+						"signing name resolves to, and what separates the two")
+			}
 
 			if slices.Contains(strings.Split(route.Protocol, " / "), "JSON") {
 				assert.NotEmpty(t, route.TargetPrefix,

@@ -126,12 +126,19 @@ func ParseAWSRequest(r *http.Request) (*AWSRequest, *RequestContext, error) {
 		effectivePath = normPath
 		service = "s3"
 	} else if service == "s3" {
-		// Custom-endpoint virtual-hosted style: <bucket>.<host>:<port>
-		// AWS SDK v2 prepends the bucket name to the base-endpoint host even for
-		// non-amazonaws.com endpoints (e.g. my-bucket.localhost:4566).
-		// normalizeS3VirtualHost did not fire, but we already know service=="s3"
-		// from the SigV4 credential scope, so normalise the path here.
-		if _, normPath, ok := normalizeS3CustomEndpointVirtualHost(host, r.URL.Path); ok {
+		// S3 Control signs for "s3" too, and a client pointed at a custom endpoint prepends the
+		// account ID to the host ("123456789012.localhost:4566"), which would otherwise read as a
+		// virtual-hosted bucket below. The path and the x-amz-account-id header tell the two apart
+		// (isS3ControlRequest); an amazonaws.com S3 host names S3 itself, so only a custom endpoint
+		// is refined (#1717).
+		if !isAmazonAWSHost(host) && isS3ControlRequest(r.URL.Path, r.Header.Get("X-Amz-Account-Id")) {
+			service = "s3control"
+		} else if _, normPath, ok := normalizeS3CustomEndpointVirtualHost(host, r.URL.Path); ok {
+			// Custom-endpoint virtual-hosted style: <bucket>.<host>:<port>
+			// AWS SDK v2 prepends the bucket name to the base-endpoint host even for
+			// non-amazonaws.com endpoints (e.g. my-bucket.localhost:4566).
+			// normalizeS3VirtualHost did not fire, but we already know service=="s3"
+			// from the SigV4 credential scope, so normalise the path here.
 			effectivePath = normPath
 		}
 	}
@@ -501,6 +508,14 @@ func serviceFromNamespace(ns string) string {
 	return svc
 }
 
+// isAmazonAWSHost reports whether host, with any port, is an amazonaws.com name.
+func isAmazonAWSHost(host string) bool {
+	if colon := strings.LastIndexByte(host, ':'); colon > 0 {
+		host = host[:colon]
+	}
+	return strings.HasSuffix(host, ".amazonaws.com")
+}
+
 // extractServiceFromHost parses a Host header value such as
 // "dynamodb.us-east-1.amazonaws.com" or "iam.amazonaws.com".
 func extractServiceFromHost(host string) string {
@@ -536,7 +551,7 @@ func extractServiceFromHost(host string) string {
 
 	// S3 Control endpoint; see isS3ControlHost.
 	if isS3ControlHost(host) {
-		return "s3-control"
+		return "s3control"
 	}
 
 	// Timestream endpoint discovery hands a client a host whose first label is the
@@ -581,24 +596,38 @@ func extractServiceFromHost(host string) string {
 // ".dualstack" label after it, each optionally prefixed "{AccountId}.". The s3control model
 // gives its account-scoped operations the endpoint hostPrefix "{AccountId}.", so the first
 // label is often the caller's account ID rather than the service, and taking it would name a
-// service "123456789012". No plugin emulates S3 Control; resolving the name is what lets its
-// error envelope be REST-XML (restXMLServices). A custom endpoint ("{AccountId}.localhost")
-// carries no such label, so this cannot recognize it (#1717).
+// service "123456789012". A custom endpoint ("{AccountId}.localhost") carries no such label;
+// ParseAWSRequest recognizes it by path and header instead ([isS3ControlRequest]) (#1717).
 func isS3ControlHost(host string) bool {
-	labels := strings.Split(host, ".")
+	_, ok := s3ControlHostRegionLabel(strings.Split(host, "."))
+	return ok
+}
+
+// s3ControlHostRegionLabel finds the S3 Control service label in the labels of a host with
+// ".amazonaws.com" removed, and returns the label naming the region: the one after the service,
+// or after "dualstack" when that follows it. ok is false when the host is not an S3 Control
+// endpoint, which includes one whose region label is not a Region.
+func s3ControlHostRegionLabel(labels []string) (region string, ok bool) {
 	for i, label := range labels {
 		if i > 1 || i+1 >= len(labels) {
-			return false
+			return "", false
 		}
-		if label == "s3-control" || label == "s3-control-fips" {
-			if i == 1 && (labels[0] == "" || !isDigitsOnly(labels[0])) {
-				return false
-			}
-			next := labels[i+1]
-			return next == "dualstack" || regionCandidate(next) != ""
+		if label != "s3-control" && label != "s3-control-fips" {
+			continue
 		}
+		if i == 1 && (labels[0] == "" || !isDigitsOnly(labels[0])) {
+			return "", false
+		}
+		next := labels[i+1]
+		if next == "dualstack" && i+2 < len(labels) {
+			next = labels[i+2]
+		}
+		if regionCandidate(next) == "" {
+			return "", false
+		}
+		return next, true
 	}
-	return false
+	return "", false
 }
 
 // extractServiceFromPath returns the service named by the first path segment when the URL path
@@ -715,6 +744,11 @@ func extractRegionFromHost(host string) string {
 			}
 			return "" // s3 at the end → global, no region
 		}
+	}
+
+	// S3 Control: "{AccountId}.s3-control[-fips][.dualstack].{region}"; see isS3ControlHost.
+	if region, ok := s3ControlHostRegionLabel(parts); ok {
+		return regionCandidate(region)
 	}
 
 	// execute-api runtime: "{apiId}.execute-api.{region}".

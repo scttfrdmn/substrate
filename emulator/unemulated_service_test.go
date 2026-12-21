@@ -108,24 +108,6 @@ func TestUnemulatedService_ErrorEnvelopeFollowsTheRequest(t *testing.T) {
 			wantCT:  "text/xml; charset=UTF-8",
 		},
 		{
-			name:    "S3 Control is REST-XML",
-			method:  http.MethodGet,
-			path:    "/v20180820/configuration/publicAccessBlock",
-			host:    "123456789012.s3-control.us-east-1.amazonaws.com",
-			headers: map[string]string{"Authorization": unemulatedAuth("s3")},
-			want:    queryXML,
-			wantCT:  "text/xml; charset=UTF-8",
-		},
-		{
-			name:    "S3 Control FIPS dualstack is REST-XML",
-			method:  http.MethodGet,
-			path:    "/v20180820/jobs",
-			host:    "123456789012.s3-control-fips.dualstack.us-east-1.amazonaws.com",
-			headers: map[string]string{"Authorization": unemulatedAuth("s3")},
-			want:    queryXML,
-			wantCT:  "text/xml; charset=UTF-8",
-		},
-		{
 			// curl -d sends a form Content-Type whatever the body; only an Action names a
 			// Query operation.
 			name:    "a JSON body under a form Content-Type is REST-JSON",
@@ -222,7 +204,6 @@ func TestUnemulatedService_ProtocolClassification(t *testing.T) {
 		{"a form Content-Type alone is not Query", "sdb", "/", form, emulator.ErrProtoRESTJSONForTest},
 		{"unemulated Action in the query string", "sdb", "/?Action=ListDomains", nil, emulator.ErrProtoQueryXMLForTest},
 		{"unemulated REST", "eks", "/clusters", map[string]string{"Content-Type": "application/json"}, emulator.ErrProtoRESTJSONForTest},
-		{"unemulated rest-xml", "s3-control", "/v20180820/jobs", nil, emulator.ErrProtoQueryXMLForTest},
 		{"unemulated JSON RPC", "comprehend", "/", map[string]string{"X-Amz-Target": "Comprehend_20171127.X"}, emulator.ErrProtoJSONRPCForTest},
 		{"unemulated CBOR", "textract", "/service/Textract/operation/X", map[string]string{"Smithy-Protocol": "rpc-v2-cbor"}, emulator.ErrProtoRPCV2CBORForTest},
 		{"registered REST-JSON keeps its protocol on a form", "lambda", "/", form, emulator.ErrProtoRESTJSONForTest},
@@ -235,7 +216,6 @@ func TestUnemulatedService_ProtocolClassification(t *testing.T) {
 	}
 	t.Run("nil request is the Content-Type-free answer", func(t *testing.T) {
 		assert.Equal(t, emulator.ErrProtoRESTJSONForTest, emulator.ErrorProtocolForRequestForTest("eks", nil))
-		assert.Equal(t, emulator.ErrProtoQueryXMLForTest, emulator.ErrorProtocolForRequestForTest("s3-control", nil))
 	})
 }
 
@@ -252,47 +232,11 @@ func TestUnemulatedService_AccessDeniedFollowsTheEnvelope(t *testing.T) {
 		{"CBOR", &emulator.AWSRequest{Service: "textract", Protocol: emulator.WireRPCV2CBOR}, "AccessDeniedException"},
 		{"JSON RPC", &emulator.AWSRequest{Service: "comprehend", Protocol: emulator.WireJSONRPC}, "AccessDeniedException"},
 		{"Query", &emulator.AWSRequest{Service: "sdb", Params: map[string]string{"Action": "ListDomains"}}, "AccessDenied"},
-		{"rest-xml", &emulator.AWSRequest{Service: "s3-control"}, "AccessDenied"},
 		{"CloudWatch over CBOR keeps its per-service code", &emulator.AWSRequest{Service: "monitoring", Protocol: emulator.WireRPCV2CBOR}, "AccessDenied"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			assert.Equal(t, tc.want, emulator.AccessDeniedCodeForRequestForTest(tc.req))
-		})
-	}
-}
-
-// TestUnemulatedService_S3ControlHosts pins every S3 Control endpoint shape to the one
-// service name restXMLServices keys: plain, FIPS and dualstack, each with and without the
-// "{AccountId}." host prefix the s3control model gives its account-scoped operations.
-func TestUnemulatedService_S3ControlHosts(t *testing.T) {
-	tests := []struct {
-		host string
-		want string
-	}{
-		{"s3-control.us-east-1.amazonaws.com", "s3-control"},
-		{"123456789012.s3-control.us-east-1.amazonaws.com", "s3-control"},
-		{"s3-control-fips.us-east-1.amazonaws.com", "s3-control"},
-		{"123456789012.s3-control-fips.us-east-1.amazonaws.com", "s3-control"},
-		{"s3-control.dualstack.us-east-1.amazonaws.com", "s3-control"},
-		{"123456789012.s3-control.dualstack.us-east-1.amazonaws.com", "s3-control"},
-		{"s3-control-fips.dualstack.us-east-1.amazonaws.com", "s3-control"},
-		{"123456789012.s3-control-fips.dualstack.us-east-1.amazonaws.com", "s3-control"},
-		// A label that is not an account ID ahead of s3-control is not S3 Control's shape.
-		{"mybucket.s3-control.us-east-1.amazonaws.com", "mybucket"},
-		// The label after s3-control must be a Region or "dualstack", as the endpoint shapes are.
-		{"s3-control.example.amazonaws.com", "s3-control"},
-		{"123456789012.s3-control.notaregion.amazonaws.com", "123456789012"},
-		{"s3-control.amazonaws.com", "s3-control"},
-	}
-	for _, tc := range tests {
-		t.Run(tc.host, func(t *testing.T) {
-			r, err := http.NewRequest(http.MethodGet, "http://"+tc.host+"/v20180820/jobs", nil)
-			require.NoError(t, err)
-			r.Host = tc.host
-			req, _, err := emulator.ParseAWSRequest(r)
-			require.NoError(t, err)
-			assert.Equal(t, tc.want, req.Service)
 		})
 	}
 }

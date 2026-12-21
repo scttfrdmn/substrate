@@ -1184,6 +1184,7 @@ under:
 | `eventbridge` | `events:*` | `events:PutEvents` |
 | `tagging` | `tag:*` | `tag:GetResources` |
 | `bedrock-runtime` | `bedrock:*` | `bedrock:InvokeModel` |
+| `s3control` | `s3:*` | `s3:CreateAccessPoint` |
 | `apigateway`, `apigatewayv2` | `apigateway:` and the HTTP method | `apigateway:POST` |
 | `opensearch` | `es:ESHttp<Method>` on a domain, `aoss:APIAccessAll` on a Serverless collection | `es:ESHttpDelete` |
 | `execute-api` | `execute-api:Invoke` | `execute-api:Invoke` |
@@ -1200,6 +1201,9 @@ the reference names it otherwise. The renames a policy is most likely to meet ar
   An object request naming `versionId` takes the version action (`s3:GetObjectVersion`,
   `s3:DeleteObjectVersion` and the rest, listed under the S3 page's
   [Version permissions](/reference/s3#version-permissions)).
+- S3 Control: the account-level `GetPublicAccessBlock` is `s3:GetAccountPublicAccessBlock`, and
+  `PutPublicAccessBlock` and `DeletePublicAccessBlock` are both `s3:PutAccountPublicAccessBlock`
+  ([IAM actions](/reference/s3control#iam-actions)).
 - SQS `SendMessageBatch`, `DeleteMessageBatch` and `ChangeMessageVisibilityBatch`, and SNS
   `PublishBatch`, are the action they batch.
 - Lambda `Invoke` is `lambda:InvokeFunction`, and `GetLayerVersionByArn` is
