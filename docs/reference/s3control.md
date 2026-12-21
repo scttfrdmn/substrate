@@ -105,7 +105,10 @@ substrate's own message. A name is unique per account and Region.
 Data-plane access through an access point, an alias or an access point ARN in place of a bucket
 name on `GetObject` and the rest, is not modelled
 ([#1765](https://github.com/scttfrdmn/substrate/issues/1765)). Neither are access points for
-directory buckets, S3 on Outposts or FSx volumes, nor Multi-Region Access Points.
+directory buckets, S3 on Outposts or FSx volumes, nor Multi-Region Access Points. S3's
+`DeleteBucket` does not refuse a bucket with access points attached
+([#1781](https://github.com/scttfrdmn/substrate/issues/1781)), so an access point can outlive its
+bucket.
 
 ### Listing access points
 
@@ -145,7 +148,9 @@ resource, is `InvalidRequest`/400 with substrate's own message. A resource with 
 `NoSuchAccessPoint` or `NoSuchBucket`/404. The rules are S3's tag rules: at most 50 tags a caller
 set, each key 1 to 128 characters and each value up to 256, and no key with the reserved `aws:`
 prefix, which also may not be removed. A set breaking one is `InvalidTag`/400 and changes nothing.
-The Resource Groups Tagging API does not list access points.
+Substrate's Resource Groups Tagging API does not reach access points, and CloudFormation's
+`aws:cloudformation:*` stamp does not land on one
+([#1782](https://github.com/scttfrdmn/substrate/issues/1782)).
 
 ## IAM actions
 
