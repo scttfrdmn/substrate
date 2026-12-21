@@ -312,6 +312,14 @@ func (a *AuthController) decide(reqCtx *RequestContext, req *AWSRequest, actions
 			return a.decideS3DeleteEntries(reqCtx, req, entries, docs, boundary, deniedCode, now, haveClock)
 		}
 	}
+	// An EFS create names its file system in the body. One that does not decode is refused
+	// here for the same reason: its resource would be "*", which a Deny scoped to the file
+	// system does not match. See [efsAuthzCreateFileSystemID].
+	if req.Service == efsNamespace {
+		if _, ok := efsAuthzCreateFileSystemID(req); !ok {
+			return efsAuthzUnreadableBodyError(reqCtx, actions[0], deniedCode)
+		}
+	}
 
 	// The request tags describe the request, not any one resource, so they are read
 	// once and merged under each resource's own tags below.

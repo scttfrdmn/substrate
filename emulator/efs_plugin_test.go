@@ -521,3 +521,73 @@ func TestEFSPlugin_UpdateFileSystem(t *testing.T) {
 		t.Errorf("expected ThroughputMode=provisioned, got %s", updated.ThroughputMode)
 	}
 }
+
+// An AccessPointId lists the mount targets of the access point's file system, which is the
+// resource authorization decides such a request against (#1793).
+func TestEFSPlugin_DescribeMountTargetsByAccessPoint(t *testing.T) {
+	ts := newEFSTestServer(t)
+
+	decodeID := func(r *http.Response, field string) string {
+		t.Helper()
+		var out map[string]any
+		if err := json.Unmarshal(efsBody(t, r), &out); err != nil {
+			t.Fatalf("decode %s: %v", field, err)
+		}
+		id, _ := out[field].(string)
+		if id == "" {
+			t.Fatalf("%s empty in %v", field, out)
+		}
+		return id
+	}
+	var fsIDs, mtIDs []string
+	for _, token := range []string{"ap-mt-1", "ap-mt-2"} {
+		fsID := decodeID(efsRequest(t, ts, http.MethodPost, "/2015-02-01/file-systems",
+			map[string]any{"CreationToken": token}), "FileSystemId")
+		fsIDs = append(fsIDs, fsID)
+		mtIDs = append(mtIDs, decodeID(efsRequest(t, ts, http.MethodPost, "/2015-02-01/mount-targets",
+			map[string]any{"FileSystemId": fsID, "SubnetId": "subnet-1"}), "MountTargetId"))
+	}
+	apID := decodeID(efsRequest(t, ts, http.MethodPost, "/2015-02-01/access-points",
+		map[string]any{"FileSystemId": fsIDs[0]}), "AccessPointId")
+
+	tests := []struct {
+		name     string
+		query    string
+		wantCode int
+		wantIDs  []string
+	}{
+		{"an access point lists its file system's mount targets", "AccessPointId=" + apID, http.StatusOK, mtIDs[:1]},
+		{"a FileSystemId beside it is read first", "FileSystemId=" + fsIDs[1] + "&AccessPointId=" + apID, http.StatusOK, mtIDs[1:]},
+		{"an absent access point is AccessPointNotFound", "AccessPointId=fsap-0000000000000000", http.StatusNotFound, nil},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			resp := efsRequest(t, ts, http.MethodGet, "/2015-02-01/mount-targets?"+tt.query, nil)
+			body := efsBody(t, resp)
+			if resp.StatusCode != tt.wantCode {
+				t.Fatalf("status %d, want %d: %s", resp.StatusCode, tt.wantCode, body)
+			}
+			if tt.wantCode != http.StatusOK {
+				if !bytes.Contains(body, []byte("AccessPointNotFound")) {
+					t.Fatalf("want AccessPointNotFound, got %s", body)
+				}
+				return
+			}
+			var out struct {
+				MountTargets []struct {
+					MountTargetID string `json:"MountTargetId"`
+				} `json:"MountTargets"`
+			}
+			if err := json.Unmarshal(body, &out); err != nil {
+				t.Fatalf("decode: %v", err)
+			}
+			var got []string
+			for _, mt := range out.MountTargets {
+				got = append(got, mt.MountTargetID)
+			}
+			if len(got) != len(tt.wantIDs) || (len(got) > 0 && got[0] != tt.wantIDs[0]) {
+				t.Fatalf("mount targets %v, want %v", got, tt.wantIDs)
+			}
+		})
+	}
+}

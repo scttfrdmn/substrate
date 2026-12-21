@@ -12,7 +12,7 @@
 | UpdateFileSystem | `202 Accepted` with the updated file system; `FileSystemNotFound`/404 for an absent one. Only `ThroughputMode` is applied — `ProvisionedThroughputInMibps` is decoded and unread, so a switch to `provisioned` reports the mode without the throughput |
 | DeleteFileSystem | |
 | CreateMountTarget | Reports `OwnerId`. `AvailabilityZoneId`, `AvailabilityZoneName`, `Ipv6Address` and `NetworkInterfaceId` are absent: substrate models no subnet topology and creates no network interface, so it has no value for any of them |
-| DescribeMountTargets | Same mount-target shape as CreateMountTarget |
+| DescribeMountTargets | Same mount-target shape as CreateMountTarget. `AccessPointId` lists the mount targets of the access point's file system (`AccessPointNotFound`/404 for an absent one); a `MountTargetId` or `FileSystemId` in the same request is read first |
 | DeleteMountTarget | |
 | CreateAccessPoint | Reports `OwnerId`. `ClientToken` is absent — the request's idempotency token is not decoded, so there is none to report |
 | DescribeAccessPoints | Same access-point shape as CreateAccessPoint |
@@ -28,6 +28,25 @@
 | AWS::EFS::FileSystem | FileSystemId | |
 | AWS::EFS::MountTarget | MountTargetId | |
 | AWS::EFS::AccessPoint | AccessPointId | |
+
+## What a request is authorized against
+
+Each action is decided against the resource type the Service Authorization Reference gives it,
+under the `elasticfilesystem` prefix, with the identifier read the way the handler reads it: from
+the path with or without `/2015-02-01`, then from the query parameters a describe falls back to,
+and from the body of `CreateAccessPoint` and `CreateMountTarget`, which name their file system there.
+
+| Request | Resource |
+|---------|----------|
+| A file-system operation, `CreateAccessPoint`, `CreateMountTarget`, `DescribeMountTargets?FileSystemId=` | `file-system/{FileSystemId}` |
+| `DeleteAccessPoint`, `DescribeAccessPoints` naming an access point, `DescribeMountTargets?AccessPointId=` | `access-point/{AccessPointId}` |
+| `TagResource`, `UntagResource`, `ListTagsForResource` | The file system or access point, by its ID's `fs-`/`fsap-` prefix |
+| `CreateFileSystem`; `DeleteMountTarget` and `DescribeMountTargets` naming a mount target; a describe naming nothing | `*` |
+
+The reference gives `CreateFileSystem` no resource type. It authorizes a mount-target request
+against the mount target's file system, and only the stored mount target names that, so substrate
+decides those requests against `*`. A create whose body does not decode is refused rather than
+decided against `*`, because a `Deny` scoped to the file system it names would not apply there.
 
 ## Cost
 

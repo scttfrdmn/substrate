@@ -1,6 +1,8 @@
 package emulator
 
 import (
+	"encoding/json"
+	"fmt"
 	"strings"
 	"time"
 )
@@ -141,6 +143,36 @@ type EFSPosixUser struct {
 type EFSRootDirectory struct {
 	// Path is the path on the EFS file system to use as the root directory.
 	Path string `json:"Path"`
+}
+
+// efsCreateAccessPointInput is the request of CreateAccessPoint. Its handler and authorization
+// ([efsAuthzResourceARN]) decode it alike, so the file system an access point is created on is
+// the one the request is authorized against.
+type efsCreateAccessPointInput struct {
+	FileSystemID  string            `json:"FileSystemId"`
+	PosixUser     *EFSPosixUser     `json:"PosixUser"`
+	RootDirectory *EFSRootDirectory `json:"RootDirectory"`
+	Tags          []EFSTag          `json:"Tags"`
+}
+
+// efsCreateMountTargetInput is the request of CreateMountTarget, decoded alike by its handler
+// and authorization, as [efsCreateAccessPointInput] is.
+type efsCreateMountTargetInput struct {
+	FileSystemID string `json:"FileSystemId"`
+	SubnetID     string `json:"SubnetId"`
+	IPAddress    string `json:"IpAddress"`
+}
+
+// decodeEFSBody decodes an EFS request body into v: an empty body leaves v at its zero value,
+// and one that is present must decode as JSON.
+func decodeEFSBody(body []byte, v any) error {
+	if len(body) == 0 {
+		return nil
+	}
+	if err := json.Unmarshal(body, v); err != nil {
+		return fmt.Errorf("decode EFS request body: %w", err)
+	}
+	return nil
 }
 
 // parseEFSOperation maps an HTTP method and URL path to an EFS operation name
