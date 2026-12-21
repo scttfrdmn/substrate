@@ -280,6 +280,7 @@ func TestIAMActions_RepresentativeActionPerPlugin(t *testing.T) {
 		{"redshift-data", "GetStatementResult", "", "", "redshift-data:GetStatementResult"},
 		{"route53", "DeleteHealthCheck", "", "", "route53:DeleteHealthCheck"},
 		{"s3", "HeadObject", "", "", "s3:GetObject"},
+		{"s3control", "DeletePublicAccessBlock", "", "", "s3:PutAccountPublicAccessBlock"},
 		{"sagemaker", "DeleteApp", "", "", "sagemaker:DeleteApp"},
 		{"scheduler", "DeleteSchedule", "", "", "scheduler:DeleteSchedule"},
 		{"secretsmanager", "DeleteResourcePolicy", "", "", "secretsmanager:DeleteResourcePolicy"},
