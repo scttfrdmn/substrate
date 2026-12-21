@@ -997,8 +997,9 @@ type authzResource struct {
 
 	// ReadErr is a failure to read the resource's tags. A request naming such a resource is
 	// refused with the error rather than decided against tags substrate could not read, so a
-	// tag-conditioned Deny cannot fail open. An EC2 security group rule (#1490) and an S3 Control
-	// resource ([s3controlAuthzResource]), whose record also holds its network origin, set it.
+	// tag-conditioned Deny cannot fail open. An EC2 security group rule (#1490), an S3 Control
+	// resource ([s3controlAuthzResource]), whose record also holds its network origin, and an
+	// EKS resource ([eksAuthzResource]) set it.
 	ReadErr error
 }
 

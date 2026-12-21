@@ -3,6 +3,7 @@ package emulator
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 )
 
@@ -28,7 +29,9 @@ import (
 // UUID segment as the literal "*", as an Auto Scaling group is ([asgAuthzResourceARN]): a statement
 // naming the child by that pattern or naming the whole type matches it, and one naming another
 // child does not. The resource carries the stored record's tags, so aws:ResourceTag conditions
-// read what the resource carries.
+// read what the resource carries. A record that cannot be read — a store failure, not an absent
+// record — is reported as the resource's ReadErr, which refuses the request rather than deciding it
+// without the tags a tag-conditioned Deny would match, as an EC2 security group rule's is (#1490).
 //
 // DescribeUpdate and ListUpdates support cluster, nodegroup and addon, and name a node group's or
 // add-on's updates through the nodegroupName and addonName query members, so either of those makes
@@ -87,14 +90,18 @@ func eksAuthzResource(state StateManager, reqCtx *RequestContext, req *AWSReques
 }
 
 // eksAuthzStored is the resource the record at key describes: its own ARN and tags, or absent
-// when no record is there, which names the resource by the UUID-wildcard ARN.
+// when no record is there, which names the resource by the UUID-wildcard ARN. A record that cannot
+// be read or decoded is absent with the failure as ReadErr.
 func eksAuthzStored(state StateManager, key, absent string) authzResource {
 	var stored struct {
 		ARN  string            `json:"arn"`
 		Tags map[string]string `json:"tags"`
 	}
 	found, err := eksGetRecord(context.Background(), state, key, &stored)
-	if err != nil || !found || stored.ARN == "" {
+	if err != nil {
+		return authzResource{ARN: absent, ReadErr: err}
+	}
+	if !found || stored.ARN == "" {
 		return authzResource{ARN: absent}
 	}
 	return authzResource{ARN: stored.ARN, Tags: stored.Tags}
@@ -115,7 +122,13 @@ func eksAuthzTagTarget(state StateManager, reqCtx *RequestContext, arn string, s
 	}
 	key, err := eksTagTargetKey(state, reqCtx, arn)
 	if err != nil {
-		return authzResource{ARN: arn}
+		// BadRequestException or NotFoundException: the ARN names nothing stored, so it carries no
+		// tags. Anything else is a store failure.
+		var awsErr *AWSError
+		if errors.As(err, &awsErr) {
+			return authzResource{ARN: arn}
+		}
+		return authzResource{ARN: arn, ReadErr: err}
 	}
 	res := eksAuthzStored(state, key, arn)
 	res.ARN = arn

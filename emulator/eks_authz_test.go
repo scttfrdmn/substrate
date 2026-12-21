@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -76,6 +77,19 @@ func (e *eksAuthzEnv) policy(t *testing.T, statements ...emulator.PolicyStatemen
 // allowed parses one EKS request as the server would and reports whether the user may send it.
 func (e *eksAuthzEnv) allowed(t *testing.T, method, path string, body any) bool {
 	t.Helper()
+	err := e.check(t, e.auth, method, path, body)
+	if err == nil {
+		return true
+	}
+	var awsErr *emulator.AWSError
+	require.True(t, errors.As(err, &awsErr), "%T: %v", err, err)
+	require.Equal(t, "AccessDeniedException", awsErr.Code)
+	return false
+}
+
+// check parses one EKS request as the server would and returns auth's decision on it.
+func (e *eksAuthzEnv) check(t *testing.T, auth *emulator.AuthController, method, path string, body any) error {
+	t.Helper()
 	var raw []byte
 	if body != nil {
 		var err error
@@ -90,14 +104,7 @@ func (e *eksAuthzEnv) allowed(t *testing.T, method, path string, body any) bool 
 	reqCtx.AccountID = "123456789012"
 	reqCtx.Region = "us-east-1"
 	reqCtx.Principal = &emulator.Principal{ARN: "arn:aws:iam::123456789012:user/" + eksAuthzUser, Type: "IAMUser"}
-	err = e.auth.CheckAccess(reqCtx, req)
-	if err == nil {
-		return true
-	}
-	var awsErr *emulator.AWSError
-	require.True(t, errors.As(err, &awsErr), "%T: %v", err, err)
-	require.Equal(t, "AccessDeniedException", awsErr.Code)
-	return false
+	return auth.CheckAccess(reqCtx, req)
 }
 
 func eksStatement(effect, action string, resources ...string) emulator.PolicyStatement {
@@ -175,4 +182,55 @@ func TestEKS_AuthzNamesWhatDoesNotExistByPattern(t *testing.T) {
 	assert.True(t, e.allowed(t, "GET", "/clusters/dev", nil))
 	assert.False(t, e.allowed(t, "GET", "/clusters/prod", nil))
 	assert.False(t, e.allowed(t, "GET", "/clusters/absent", nil))
+}
+
+// eksAuthzFaultState fails Get and List in the eks namespace for keys under prefix.
+type eksAuthzFaultState struct {
+	emulator.StateManager
+	prefix string
+}
+
+var errEKSAuthzFault = errors.New("eks authz test store fault")
+
+func (s *eksAuthzFaultState) Get(ctx context.Context, ns, key string) ([]byte, error) {
+	if ns == "eks" && strings.HasPrefix(key, s.prefix) {
+		return nil, errEKSAuthzFault
+	}
+	return s.StateManager.Get(ctx, ns, key)
+}
+
+func (s *eksAuthzFaultState) List(ctx context.Context, ns, prefix string) ([]string, error) {
+	if ns == "eks" && strings.HasPrefix(prefix, s.prefix) {
+		return nil, errEKSAuthzFault
+	}
+	return s.StateManager.List(ctx, ns, prefix)
+}
+
+// TestEKS_AuthzRefusesWhatItCannotRead checks that a store failure reading the resource a request
+// names refuses the request, rather than deciding it without the tags a tag-conditioned Deny
+// matches, and that an ARN naming nothing stored is still decided.
+func TestEKS_AuthzRefusesWhatItCannotRead(t *testing.T) {
+	t.Parallel()
+	e := newEKSAuthzEnv(t)
+	e.policy(t, eksStatement("Allow", "eks:*", "*"), emulator.PolicyStatement{Effect: "Deny", Action: emulator.StringOrSlice{"eks:*"},
+		Resource:  emulator.StringOrSlice{"*"},
+		Condition: map[string]map[string]emulator.StringOrSlice{"StringEquals": {"aws:ResourceTag/env": {"prod"}}}})
+	logger := emulator.NewDefaultLogger(slog.LevelError, false)
+	for _, tc := range []struct {
+		name, prefix, method, path string
+	}{
+		{"a cluster's record", "cluster:", "DELETE", "/clusters/prod"},
+		{"a node group's record", "nodegroup:", "DELETE", "/clusters/prod/node-groups/ng"},
+		{"a tag route's record", "cluster:", "POST", "/tags/" + url.PathEscape(e.arns["prod"]["cluster"])},
+		{"a tag route's access entries", "accessentry:", "POST", "/tags/" + url.PathEscape(e.arns["prod"]["access-entry"])},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			faulty := emulator.NewAuthController(&eksAuthzFaultState{StateManager: e.ts.StateManager(), prefix: tc.prefix}, logger)
+			assert.ErrorIs(t, e.check(t, faulty, tc.method, tc.path, map[string]any{}), errEKSAuthzFault)
+		})
+	}
+	assert.False(t, e.allowed(t, "DELETE", "/clusters/prod", nil), "the Deny reads prod's tags")
+	assert.True(t, e.allowed(t, "DELETE", "/clusters/dev", nil))
+	assert.True(t, e.allowed(t, "POST", "/tags/"+url.PathEscape(eksAuthzBase+"cluster/absent"), map[string]any{}),
+		"an ARN naming nothing stored is decided, with no tags")
 }
