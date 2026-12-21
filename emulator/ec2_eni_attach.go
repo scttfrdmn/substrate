@@ -267,3 +267,38 @@ func (p *EC2Plugin) modifyNetworkInterfaceAttribute(reqCtx *RequestContext, req 
 	}
 	return ec2ReturnTrue("ModifyNetworkInterfaceAttribute")
 }
+
+// setInstanceSourceDestCheck sets the sourceDestCheck of inst's primary interface, which is the
+// interface ModifyInstanceAttribute's SourceDestCheck.Value changes ([ec2InstanceSourceDestCheck]),
+// storing an older build's interfaces first as ModifyNetworkInterfaceAttribute does. An instance
+// with no primary interface — a terminated one — has none to change, and nothing is written.
+//
+// It takes addrMu, which guards an interface record's read-modify-write; the caller holds instMu,
+// which comes first.
+func (p *EC2Plugin) setInstanceSourceDestCheck(reqCtx *RequestContext, inst EC2Instance, enabled bool) error {
+	txn := p.beginAddrTxn(reqCtx)
+	defer txn.close()
+	idx, err := p.ec2InterfacesByInstance(reqCtx.AccountID, reqCtx.Region)
+	if err != nil {
+		return err
+	}
+	eniID := ""
+	for _, rec := range ec2InstanceInterfaces(inst, idx) {
+		if ec2IsPrimaryAttachment(rec.Attachment) {
+			eniID = rec.NetworkInterfaceID
+			break
+		}
+	}
+	if eniID == "" {
+		return nil
+	}
+	rec, found, err := p.materializeLegacyInterfaces(reqCtx, txn, eniID)
+	if err != nil || !found {
+		return err
+	}
+	rec.SourceDestCheckDisabled = !enabled
+	if err := p.putNetworkInterface(context.Background(), rec); err != nil {
+		return fmt.Errorf("ec2 modifyInstanceAttribute source/dest check: %w", err)
+	}
+	return txn.commit()
+}

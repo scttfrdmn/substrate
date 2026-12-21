@@ -462,7 +462,13 @@ func (p *EC2Plugin) runInstancesWithTags(
 	if awsErr != nil {
 		return nil, awsErr
 	}
-	instances, reservationID, _, err := p.launchInstances(reqCtx, req, tags, spot)
+	// Placement.AvailabilityZone is not one of "the same parameters": the idempotency guide's rule
+	// exempts the zone, which scopes a zonal token instead (#1758); see ec2_client_token.go.
+	token, awsErr := ec2ReadClientToken(ec2ClientTokenKindRunInstances, req.Params, "Placement.AvailabilityZone")
+	if awsErr != nil {
+		return nil, awsErr
+	}
+	instances, reservationID, retried, err := p.runInstancesIdempotently(reqCtx, req, tags, spot, token)
 	if err != nil {
 		var unfulfilled *ec2SpotUnfulfilledError
 		if errors.As(err, &unfulfilled) {
@@ -470,7 +476,112 @@ func (p *EC2Plugin) runInstancesWithTags(
 		}
 		return nil, err
 	}
-	return p.runInstancesResponse(instances, reservationID, reqCtx)
+	return p.runInstancesResponse(instances, reservationID, reqCtx, retried)
+}
+
+// runInstancesIdempotently launches the request's instances, or — for a retry of a launch that
+// carried the same ClientToken and the same parameters — answers the instances that launch wrote,
+// as they are now, and launches nothing (#1758). retried reports which.
+//
+// It holds sgMu from the token lookup through the token's write, so two concurrent requests with
+// one token launch once: the second waits, then finds the first's record. The lookup runs before
+// [EC2Plugin.launchInstancesLocked] reads anything or draws an identifier, so a retry draws none
+// and the request mint of a recorded retry is untouched. A launch that fails records no token.
+func (p *EC2Plugin) runInstancesIdempotently(
+	reqCtx *RequestContext,
+	req *AWSRequest,
+	tags []EC2Tag,
+	spot *ec2SpotLaunch,
+	token ec2ClientToken,
+) (instances []EC2Instance, reservationID string, retried bool, err error) {
+	p.sgMu.Lock()
+	defer p.sgMu.Unlock()
+	if token.present() {
+		if token.scopes, token.zone, err = p.runInstancesTokenScopes(reqCtx, req.Params); err != nil {
+			return nil, "", false, err
+		}
+		rec, err := p.lookupClientToken(reqCtx, token)
+		if err != nil {
+			return nil, "", false, err
+		}
+		if rec != nil {
+			instances, err := p.instancesForClientToken(reqCtx, rec)
+			return instances, rec.ResourceID, true, err
+		}
+	}
+	instances, reservationID, _, err = p.launchInstancesLocked(reqCtx, req, tags, spot, token.value)
+	if err != nil {
+		return nil, "", false, err
+	}
+	ids := make([]string, 0, len(instances))
+	for _, inst := range instances {
+		ids = append(ids, inst.InstanceID)
+	}
+	if err := p.recordClientToken(reqCtx, token, reservationID, ids); err != nil {
+		return nil, "", false, err
+	}
+	return instances, reservationID, false, nil
+}
+
+// runInstancesTokenScopes returns the scopes a RunInstances ClientToken is looked up and recorded
+// under ([ec2ClientToken.scopes]) — the subnet the request names and its Availability Zone for a
+// zonal token, and none for a Regional one — and the zone ([ec2ClientToken.zone]).
+//
+// The idempotency guide: RunInstances "uses zonal idempotency" when the request explicitly names a
+// zone "using the AvailabilityZone parameter in the Placement data type" or implicitly names one
+// "using the SubnetId parameter", and Regional idempotency otherwise. The subnet is the top-level
+// SubnetId or the primary interface's, the two places a request names one.
+//
+// The subnet scope comes first and is the request's own, so a retry finds its token whatever has
+// happened to the subnet since. The zone is Placement.AvailabilityZone, else the subnet's, which is
+// read from state: a subnet that does not exist contributes no zone, and a launch naming it is
+// refused with InvalidSubnetID.NotFound unless its subnet scope answers a retry.
+func (p *EC2Plugin) runInstancesTokenScopes(reqCtx *RequestContext, params map[string]string) (scopes []string, zone string, err error) {
+	subnetID := params["SubnetId"]
+	if subnetID == "" {
+		if primary := ec2PrimaryInterface(ec2ParseNetworkInterfaces(params, "")); primary != nil {
+			subnetID = primary.SubnetID
+		}
+	}
+	if subnetID != "" {
+		scopes = append(scopes, subnetID)
+	}
+	if az := params["Placement.AvailabilityZone"]; az != "" {
+		return append(scopes, az), az, nil
+	}
+	if subnetID == "" {
+		return nil, "", nil
+	}
+	data, err := p.state.Get(context.Background(), ec2Namespace, "subnet:"+reqCtx.AccountID+"/"+reqCtx.Region+"/"+subnetID)
+	if err != nil {
+		return nil, "", fmt.Errorf("ec2 runInstances get subnet for client token: %w", err)
+	}
+	if data == nil {
+		return scopes, "", nil
+	}
+	var subnet EC2Subnet
+	if err := json.Unmarshal(data, &subnet); err != nil {
+		return nil, "", fmt.Errorf("ec2 runInstances unmarshal subnet for client token: %w", err)
+	}
+	return append(scopes, subnet.AvailabilityZone), subnet.AvailabilityZone, nil
+}
+
+// instancesForClientToken reads the instances a RunInstances carrying rec's token launched, in
+// launch order. Instance records are never deleted, so one that is missing is an internal error
+// rather than an instance to leave out.
+func (p *EC2Plugin) instancesForClientToken(reqCtx *RequestContext, rec *ec2ClientTokenRecord) ([]EC2Instance, error) {
+	out := make([]EC2Instance, 0, len(rec.MemberIDs))
+	for _, id := range rec.MemberIDs {
+		inst, err := p.loadInstanceForInternal(reqCtx.AccountID, reqCtx.Region, id)
+		if err != nil {
+			return nil, fmt.Errorf("ec2 runInstances client token: %w", err)
+		}
+		if inst == nil {
+			return nil, fmt.Errorf("ec2 runInstances: client token names instance %s, which is not stored", id)
+		}
+		out = append(out, *inst)
+	}
+	return out, nil
 }
 
 // launchInstances is RunInstances' launch, returning the instances it wrote and, for a Spot
@@ -493,6 +604,20 @@ func (p *EC2Plugin) launchInstances(
 	// recorded an instance in (#1551). No caller holds it, and nothing below takes igwMu.
 	p.sgMu.Lock()
 	defer p.sgMu.Unlock()
+	return p.launchInstancesLocked(reqCtx, req, tags, spot, "")
+}
+
+// launchInstancesLocked is [EC2Plugin.launchInstances] for a caller that holds sgMu, which
+// [EC2Plugin.runInstancesIdempotently] takes before its client-token lookup and keeps through the
+// token's write. clientToken is the ClientToken each instance records, empty for every launch
+// but a caller's RunInstances.
+func (p *EC2Plugin) launchInstancesLocked(
+	reqCtx *RequestContext,
+	req *AWSRequest,
+	tags []EC2Tag,
+	spot *ec2SpotLaunch,
+	clientToken string,
+) ([]EC2Instance, string, []EC2SpotInstanceRequest, error) {
 	imageID := req.Params["ImageId"]
 	// The call-level instance type is kept verbatim, with no default applied yet: a
 	// launch template may supply one, and the default can only be resolved once the
@@ -529,6 +654,15 @@ func (p *EC2Plugin) launchInstances(
 	// Whether the request stated it at all, so a template's value applies only when it did
 	// not (#1471).
 	disableAPITerminationStated := req.Params["DisableApiTermination"] != ""
+	// Stop protection, EBS optimization and the instance-initiated shutdown behavior are recorded
+	// the same way, each with the request's value winning over the template's (#1738). Each is
+	// reported back; only stop protection changes what another operation does
+	// ([ec2StopProtectedError]). The published defaults are false, false and stop.
+	disableAPIStop := strings.EqualFold(req.Params["DisableApiStop"], "true")
+	disableAPIStopStated := req.Params["DisableApiStop"] != ""
+	ebsOptimized := strings.EqualFold(req.Params["EbsOptimized"], "true")
+	ebsOptimizedStated := req.Params["EbsOptimized"] != ""
+	shutdownBehavior := req.Params["InstanceInitiatedShutdownBehavior"]
 	// MetadataOptions.* is InstanceMetadataOptionsRequest. Each option the request states wins
 	// over the template's, and the rest come from the template; see
 	// [EC2InstanceMetadataOptions] for why per option (#1471).
@@ -692,6 +826,15 @@ func (p *EC2Plugin) launchInstances(
 		if !disableAPITerminationStated && ltData.DisableAPITermination != "" {
 			disableAPITermination = ltData.DisableAPITermination == "true"
 		}
+		if !disableAPIStopStated && ltData.DisableAPIStop != "" {
+			disableAPIStop = ltData.DisableAPIStop == "true"
+		}
+		if !ebsOptimizedStated && ltData.EbsOptimized != "" {
+			ebsOptimized = ltData.EbsOptimized == "true"
+		}
+		if shutdownBehavior == "" {
+			shutdownBehavior = ltData.InstanceInitiatedShutdownBehavior
+		}
 		templateCPUCredits = ltData.CPUCredits
 		if ltData.MetadataOptions != nil {
 			metadataOptions = ltData.MetadataOptions.overlay(metadataOptions)
@@ -739,6 +882,14 @@ func (p *EC2Plugin) launchInstances(
 	// request nor the template named one.
 	if instanceType == "" {
 		instanceType = "t3.micro"
+	}
+	// The shutdown behavior is checked once it is resolved, so one check covers the request's
+	// value and the template's; see [ec2CheckShutdownBehavior].
+	if shutdownBehavior == "" {
+		shutdownBehavior = ec2ShutdownBehaviorStop
+	}
+	if awsErr := ec2CheckShutdownBehavior("InstanceInitiatedShutdownBehavior", shutdownBehavior); awsErr != nil {
+		return nil, "", nil, awsErr
 	}
 	// The credit option of a burstable launch: the request's, the template's, or the account's
 	// default for the family (#1614); see [ec2LaunchCPUCredits].
@@ -827,6 +978,7 @@ func (p *EC2Plugin) launchInstances(
 	// countdown advances in one place, so observing here would spend one of a test's
 	// seeded observations per mapping — see [ec2CheckMappingSnapshot].
 	resolveSnapshot := p.ec2SnapshotResolver(reqCtx)
+	blockDeviceMappings = ec2InheritImageDevices(blockDeviceMappings, launchedImage, resolveSnapshot)
 	if awsErr := ec2CheckBlockDeviceMappings(blockDeviceMappings, resolveSnapshot, p.peekSnapshotStatus); awsErr != nil {
 		return nil, "", nil, awsErr
 	}
@@ -996,6 +1148,11 @@ func (p *EC2Plugin) launchInstances(
 			DisableAPITermination: disableAPITermination,
 			AvailabilityZone:      placementAZ,
 			CPUCredits:            cpuCredits,
+
+			DisableAPIStop:                    disableAPIStop,
+			EbsOptimized:                      ebsOptimized,
+			InstanceInitiatedShutdownBehavior: shutdownBehavior,
+			ClientToken:                       clientToken,
 
 			// The image's architecture, which is what API_Instance reports (#1525); an image
 			// that states none falls back to the type's — see [ec2InstanceArchitecture].
@@ -1186,8 +1343,17 @@ type ec2InstanceItem struct {
 	// after groupSet as AWS's DescribeInstances sample places it. Omitted only for an instance
 	// whose image stated none and whose type the catalog does not carry; see
 	// [ec2InstanceArchitecture].
-	Architecture string       `xml:"architecture,omitempty"`
-	Tags         []ec2TagItem `xml:"tagSet>item"`
+	Architecture string `xml:"architecture,omitempty"`
+
+	// ClientToken, EbsOptimized and SourceDestCheck are Instance's clientToken, ebsOptimized and
+	// sourceDestCheck (#1758, #1738). clientToken is omitted for an instance launched with no
+	// token, as "if applicable" allows; sourceDestCheck is the primary interface's
+	// ([ec2InstanceSourceDestCheck]).
+	ClientToken     string `xml:"clientToken,omitempty"`
+	EbsOptimized    bool   `xml:"ebsOptimized"`
+	SourceDestCheck bool   `xml:"sourceDestCheck"`
+
+	Tags []ec2TagItem `xml:"tagSet>item"`
 
 	// BlockDeviceMappings is the instance's view of its EBS volumes, derived from the
 	// volume records rather than from the mappings the launch recorded (#669). It is
@@ -1252,6 +1418,9 @@ func (p *EC2Plugin) ec2InstanceItemFor(
 		},
 		Groups:              p.ec2GroupItems(reqCtx, ec2InstanceGroups(inst, interfaces)),
 		Architecture:        ec2InstanceArchitecture(inst),
+		ClientToken:         inst.ClientToken,
+		EbsOptimized:        inst.EbsOptimized,
+		SourceDestCheck:     ec2InstanceSourceDestCheck(inst, interfaces),
 		BlockDeviceMappings: mappings,
 		NetworkInterfaces:   p.ec2NetworkInterfaceItems(reqCtx, ec2InstanceInterfaces(inst, interfaces)),
 
@@ -1310,7 +1479,7 @@ func (p *EC2Plugin) ec2GroupItems(reqCtx *RequestContext, groupIDs []string) []e
 // instances are running by the time RunInstances answers and their volumes already
 // exist, so reporting the instance as having no block devices would contradict the
 // state beside it.
-func (p *EC2Plugin) runInstancesResponse(instances []EC2Instance, reservationID string, reqCtx *RequestContext) (*AWSResponse, error) {
+func (p *EC2Plugin) runInstancesResponse(instances []EC2Instance, reservationID string, reqCtx *RequestContext, retried bool) (*AWSResponse, error) {
 	type response struct {
 		XMLName       xml.Name          `xml:"RunInstancesResponse"`
 		XMLNS         string            `xml:"xmlns,attr"`
@@ -1339,9 +1508,21 @@ func (p *EC2Plugin) runInstancesResponse(instances []EC2Instance, reservationID 
 		// launch an instance, it enters the pending state." The record already holds `running`, so
 		// the first DescribeInstances settles it unless a seed says otherwise (#514). The loop
 		// variable is a copy, so nothing here reaches state.
-		inst.State = ec2ReportedTransition(inst.State)
+		//
+		// A ClientToken retry launched nothing, so it reports each instance as it is now: the state
+		// an observation would see, peeked so the retry spends none of a seeded countdown, and the
+		// metadata options in force (#1758). The idempotency guide allows it — "the result might
+		// contain updated information, such as the current creation status" — and the launch's own
+		// `pending` would misreport an instance that has since been stopped or terminated.
+		metadataState := ec2MetadataOptionsPending
+		if retried {
+			inst.State = p.peekInstanceState(inst)
+			metadataState = ec2MetadataOptionsApplied
+		} else {
+			inst.State = ec2ReportedTransition(inst.State)
+		}
 		resp.Instances = append(resp.Instances,
-			p.ec2InstanceItemFor(reqCtx, inst, mappings[inst.InstanceID], interfaces, ec2MetadataOptionsPending))
+			p.ec2InstanceItemFor(reqCtx, inst, mappings[inst.InstanceID], interfaces, metadataState))
 	}
 
 	return ec2XMLResponse(http.StatusOK, resp)
@@ -1355,9 +1536,12 @@ func (p *EC2Plugin) runInstancesResponse(instances []EC2Instance, reservationID 
 // before the scan (#687). So the names this function does not handle are exactly the
 // ones DescribeInstances documents and substrate keeps no state to answer, and those
 // are inert — see [ec2InstanceMatchesFilter].
-func ec2InstanceMatchesFilters(inst EC2Instance, filters map[string][]string) bool {
+//
+// idx is the account and Region's interfaces, which source-dest-check reads the primary
+// interface's attribute from; nil for a caller whose filter set has no such name.
+func ec2InstanceMatchesFilters(inst EC2Instance, idx *ec2InterfaceIndex, filters map[string][]string) bool {
 	for name, values := range filters {
-		if !ec2InstanceMatchesFilter(inst, name, values) {
+		if !ec2InstanceMatchesFilter(inst, idx, name, values) {
 			return false
 		}
 	}
@@ -1371,7 +1555,7 @@ func ec2InstanceMatchesFilters(inst EC2Instance, filters map[string][]string) bo
 // does in [ec2VolumeMatchesFilter] and every other describe (#687). Matching nothing would
 // guard against returning resources the caller meant to exclude, but an unknown name is
 // refused as a typo before it reaches here, which answers that concern better.
-func ec2InstanceMatchesFilter(inst EC2Instance, name string, values []string) bool {
+func ec2InstanceMatchesFilter(inst EC2Instance, idx *ec2InterfaceIndex, name string, values []string) bool {
 	// tag:<key> — instance has a tag with that key whose value is in values.
 	if tagKey, ok := strings.CutPrefix(name, "tag:"); ok {
 		for _, t := range inst.Tags {
@@ -1418,6 +1602,15 @@ func ec2InstanceMatchesFilter(inst EC2Instance, name string, values []string) bo
 		// An instance in no placement group carries no name and matches no value (#1193). The page
 		// publishes no placement-group-id filter.
 		return inst.PlacementGroupName != "" && ec2FilterAccepts(values, inst.PlacementGroupName)
+	case "client-token":
+		// "The idempotency token you provided when you launched the instance" (#1758): an instance
+		// launched with none matches no value.
+		return inst.ClientToken != "" && ec2FilterAccepts(values, inst.ClientToken)
+	case "ebs-optimized":
+		// Evaluated against the members the instance renders (#1738), as architecture is.
+		return ec2FilterAccepts(values, strconv.FormatBool(inst.EbsOptimized))
+	case "source-dest-check":
+		return ec2FilterAccepts(values, strconv.FormatBool(ec2InstanceSourceDestCheck(inst, idx)))
 	case "tag-key":
 		// Instance has a tag with any of the requested keys (any value).
 		for _, t := range inst.Tags {
@@ -1540,7 +1733,7 @@ func (p *EC2Plugin) describeInstances(reqCtx *RequestContext, req *AWSRequest) (
 		// countdown — see [progressionObservedKey]. An unseeded instance is returned unchanged.
 		inst.State = p.observeInstanceState(inst)
 		// Apply all DescribeInstances filters, AND-combined.
-		if !ec2InstanceMatchesFilters(inst, filters) {
+		if !ec2InstanceMatchesFilters(inst, interfaces, filters) {
 			continue
 		}
 
@@ -1649,7 +1842,7 @@ func (p *EC2Plugin) terminateInstanceIDsBecause(
 	// then report the failure if any zone was blocked. The terminations persist —
 	// the request "reports failure" while the unaffected zones still went through —
 	// so the ordering here is the behavior, not an implementation detail.
-	blocked := map[string]string{}
+	blocked := map[string]EC2Instance{}
 	if honorProtection {
 		blocked = ec2TerminationProtectionBlocked(instances)
 	}
@@ -1725,8 +1918,8 @@ func (p *EC2Plugin) terminateInstanceIDsBecause(
 		// Report the protected instance that appeared first in request order, so the
 		// message is stable across replays rather than depending on map iteration.
 		for _, inst := range instances {
-			if blockingID, azBlocked := blocked[inst.AvailabilityZone]; azBlocked {
-				return nil, ec2TerminationProtectedError(blockingID)
+			if blocking, azBlocked := blocked[inst.AvailabilityZone]; azBlocked {
+				return nil, ec2TerminationRefusal(blocking)
 			}
 		}
 	}
@@ -1754,6 +1947,11 @@ func (p *EC2Plugin) stopInstances(reqCtx *RequestContext, req *AWSRequest) (*AWS
 		Items   []stateChange `xml:"instancesSet>item"`
 	}
 	resp := response{XMLNS: "http://ec2.amazonaws.com/doc/2016-11-15/"}
+	// Pass 1 resolves every named instance and decides every refusal before any instance is
+	// stopped, so a request naming one stop-protected instance stops none of them (#1738). That is
+	// substrate's reading: no page states what a mixed request does, and stopping the others would
+	// leave a refused request's effects behind.
+	instances := make([]EC2Instance, 0, len(ids))
 	for _, id := range ids {
 		key := "instance:" + reqCtx.AccountID + "/" + reqCtx.Region + "/" + id
 		data, err := p.state.Get(context.Background(), ec2Namespace, key)
@@ -1770,6 +1968,14 @@ func (p *EC2Plugin) stopInstances(reqCtx *RequestContext, req *AWSRequest) (*AWS
 		if inst.State.Name == ec2StateTerminated {
 			return nil, ec2CannotTransitionTerminated("stopped")
 		}
+		if inst.DisableAPIStop {
+			return nil, ec2StopProtectedError(id, "stopped")
+		}
+		instances = append(instances, inst)
+	}
+	for _, inst := range instances {
+		id := inst.InstanceID
+		key := "instance:" + reqCtx.AccountID + "/" + reqCtx.Region + "/" + id
 		prev := inst.State
 		inst.State = EC2InstanceState{Code: 80, Name: ec2StateStopped}
 		ec2ClearStateReason(&inst)
@@ -1951,7 +2157,7 @@ func (p *EC2Plugin) describeInstanceStatus(reqCtx *RequestContext, req *AWSReque
 		// this operation's `instanceState` is the other place a caller polls a transition, and the
 		// CLI's own `instance-status-ok` waiter reads it (#514).
 		inst.State = p.observeInstanceState(inst)
-		if !ec2InstanceMatchesFilters(inst, filters) {
+		if !ec2InstanceMatchesFilters(inst, nil, filters) {
 			continue
 		}
 		si := statusItem{InstanceID: inst.InstanceID, AvailabilityZone: inst.AvailabilityZone}
@@ -3577,18 +3783,32 @@ func (p *EC2Plugin) deleteTags(reqCtx *RequestContext, req *AWSRequest) (*AWSRes
 	return ec2XMLResponse(http.StatusOK, response{XMLNS: "http://ec2.amazonaws.com/doc/2016-11-15/", Return: true})
 }
 
-// modifyInstanceAttribute handles ModifyInstanceAttribute — supports InstanceType,
-// UserData and DisableApiTermination changes.
+// modifyInstanceAttribute handles ModifyInstanceAttribute — supports InstanceType, UserData,
+// DisableApiTermination, DisableApiStop, EbsOptimized, InstanceInitiatedShutdownBehavior and
+// SourceDestCheck changes (#1738).
 //
 // Attribute is Required: No on this operation, unlike on DescribeInstanceAttribute:
 // the .Value suffix on the parameter carries the selection, so a request setting
 // UserData.Value needs no Attribute at all.
+//
+// It holds instMu across the read, the checks and the write, so a concurrent StopInstances or
+// TerminateInstances cannot be overwritten with the state this read saw. SourceDestCheck is the
+// primary interface's attribute ([ec2InstanceSourceDestCheck]), so it is written to the interface,
+// under sgMu and addrMu as ModifyNetworkInterfaceAttribute writes it; both come after instMu.
 func (p *EC2Plugin) modifyInstanceAttribute(reqCtx *RequestContext, req *AWSRequest) (*AWSResponse, error) {
 	instID := req.Params["InstanceId"]
 	if instID == "" {
 		return nil, ec2MissingParameter("InstanceId")
 	}
+	shutdownBehavior, setShutdownBehavior := req.Params["InstanceInitiatedShutdownBehavior.Value"]
+	if setShutdownBehavior {
+		if awsErr := ec2CheckShutdownBehavior("InstanceInitiatedShutdownBehavior", shutdownBehavior); awsErr != nil {
+			return nil, awsErr
+		}
+	}
 
+	p.instMu.Lock()
+	defer p.instMu.Unlock()
 	stateKey := "instance:" + reqCtx.AccountID + "/" + reqCtx.Region + "/" + instID
 	inst, awsErr, err := p.loadInstance(reqCtx, instID, "modifyInstanceAttribute")
 	if err != nil || awsErr != nil {
@@ -3621,6 +3841,20 @@ func (p *EC2Plugin) modifyInstanceAttribute(reqCtx *RequestContext, req *AWSRequ
 	}
 	if v, ok := req.Params["DisableApiTermination.Value"]; ok {
 		inst.DisableAPITermination = strings.EqualFold(v, "true")
+	}
+	if v, ok := req.Params["DisableApiStop.Value"]; ok {
+		inst.DisableAPIStop = strings.EqualFold(v, "true")
+	}
+	if v, ok := req.Params["EbsOptimized.Value"]; ok {
+		inst.EbsOptimized = strings.EqualFold(v, "true")
+	}
+	if setShutdownBehavior {
+		inst.InstanceInitiatedShutdownBehavior = shutdownBehavior
+	}
+	if v := req.Params["SourceDestCheck.Value"]; v != "" {
+		if err := p.setInstanceSourceDestCheck(reqCtx, *inst, strings.EqualFold(v, "true")); err != nil {
+			return nil, err
+		}
 	}
 
 	updated, err := json.Marshal(inst)
@@ -7177,16 +7411,18 @@ func ec2LookupLaunchTemplate(goCtx context.Context, state StateManager, ctx *Req
 // (#471).
 //
 // Three more RequestLaunchTemplateData members are read (#1471). MetadataOptions is
-// validated as well as stored ([ec2ParseMetadataOptions]), which is the one way this
-// function refuses a request. DisableApiTermination is stored and reaches the launch. And
-// SecurityGroupId.N is read whole, so a template naming two groups launches with both.
+// validated as well as stored ([ec2ParseMetadataOptions]). DisableApiTermination is stored and
+// reaches the launch. And SecurityGroupId.N is read whole, so a template naming two groups
+// launches with both. DisableApiStop, EbsOptimized and InstanceInitiatedShutdownBehavior are
+// stored and reach the launch too (#1738). Each boolean is refused unless it is true or false,
+// and the shutdown behavior unless it is stop or terminate, which with MetadataOptions and
+// CreditSpecification.CpuCredits are the ways this function refuses a request.
 // The published members still not read — CapacityReservationSpecification, CpuOptions,
-// CreditSpecification, DisableApiStop, EbsOptimized, EnclaveOptions, HibernationOptions,
-// InstanceInitiatedShutdownBehavior, InstanceMarketOptions, InstanceRequirements, KernelId,
+// EnclaveOptions, HibernationOptions, InstanceMarketOptions, InstanceRequirements, KernelId,
 // LicenseSpecifications, MaintenanceOptions, Monitoring, NetworkPerformanceOptions, Operator,
 // Placement, PrivateDnsNameOptions, RamDiskId, SecurityGroup.N (names) and the template's
-// network-interface and spot-instances-request tag scopes — are each a property no instance
-// record here carries, so storing one would be a value no launch honors.
+// spot-instances-request tag scope — are each a property no instance record here carries, so
+// storing one would be a value no launch honors.
 func parseLaunchTemplateData(params map[string]string) (EC2LaunchTemplateData, *AWSError) {
 	const ltPrefix = "LaunchTemplateData."
 
@@ -7198,16 +7434,20 @@ func parseLaunchTemplateData(params map[string]string) (EC2LaunchTemplateData, *
 	if awsErr := ec2CheckCPUCredits(cpuCredits); awsErr != nil {
 		return EC2LaunchTemplateData{}, awsErr
 	}
-	disableAPITermination := params[ltPrefix+"DisableApiTermination"]
-	switch {
-	case disableAPITermination == "":
-	case strings.EqualFold(disableAPITermination, "true"):
-		disableAPITermination = "true"
-	case strings.EqualFold(disableAPITermination, "false"):
-		disableAPITermination = "false"
-	default:
-		return EC2LaunchTemplateData{}, ec2InvalidParameterValue(ltPrefix+"DisableApiTermination",
-			disableAPITermination, "Valid values: true, false.")
+	var bools [3]string
+	for i, name := range []string{"DisableApiTermination", "DisableApiStop", "EbsOptimized"} {
+		v, awsErr := ec2TemplateBool(params, ltPrefix+name)
+		if awsErr != nil {
+			return EC2LaunchTemplateData{}, awsErr
+		}
+		bools[i] = v
+	}
+	disableAPITermination, disableAPIStop, ebsOptimized := bools[0], bools[1], bools[2]
+	shutdownBehavior := params[ltPrefix+"InstanceInitiatedShutdownBehavior"]
+	if shutdownBehavior != "" {
+		if awsErr := ec2CheckShutdownBehavior(ltPrefix+"InstanceInitiatedShutdownBehavior", shutdownBehavior); awsErr != nil {
+			return EC2LaunchTemplateData{}, awsErr
+		}
 	}
 
 	interfaces := ec2ParseNetworkInterfaces(params, ltPrefix)
@@ -7228,6 +7468,9 @@ func parseLaunchTemplateData(params map[string]string) (EC2LaunchTemplateData, *
 		BlockDeviceMappings:               ec2ParseBlockDeviceMappings(params, ltPrefix),
 		SecurityGroupIDs:                  indexedParams(params, ltPrefix+"SecurityGroupId.%d"),
 		DisableAPITermination:             disableAPITermination,
+		DisableAPIStop:                    disableAPIStop,
+		EbsOptimized:                      ebsOptimized,
+		InstanceInitiatedShutdownBehavior: shutdownBehavior,
 		CPUCredits:                        cpuCredits,
 	}
 	if !metadata.empty() {
@@ -7247,6 +7490,23 @@ func parseLaunchTemplateData(params map[string]string) (EC2LaunchTemplateData, *
 		data.IamInstanceProfile = params[ltPrefix+"IamInstanceProfile.Arn"]
 	}
 	return data, nil
+}
+
+// ec2TemplateBool reads a RequestLaunchTemplateData boolean member as the raw parameter
+// normalized to "true" or "false", or empty when the request omits it, refusing any other value
+// with InvalidParameterValue — the message is substrate's own, naming the values a caller may send.
+func ec2TemplateBool(params map[string]string, name string) (string, *AWSError) {
+	v := params[name]
+	switch {
+	case v == "":
+		return "", nil
+	case strings.EqualFold(v, "true"):
+		return "true", nil
+	case strings.EqualFold(v, "false"):
+		return "false", nil
+	default:
+		return "", ec2InvalidParameterValue(name, v, "Valid values: true, false.")
+	}
 }
 
 func (p *EC2Plugin) createLaunchTemplate(ctx *RequestContext, req *AWSRequest) (*AWSResponse, error) {

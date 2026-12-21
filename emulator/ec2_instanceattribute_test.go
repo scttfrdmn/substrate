@@ -31,6 +31,7 @@ type instanceAttribute struct {
 	UserData     *attrValue `xml:"userData"`
 	InstanceType *attrValue `xml:"instanceType"`
 	DisableAPI   *attrValue `xml:"disableApiTermination"`
+	EbsOptimized *attrValue `xml:"ebsOptimized"`
 
 	Groups []struct {
 		GroupID   string `xml:"groupId"`
@@ -247,22 +248,20 @@ func TestEC2_InstanceAttribute_DisableAPITerminationDefaultsFalse(t *testing.T) 
 // refusing a value AWS's own docs list is fidelity, not a gap, and a reader who
 // checks only the valid-values list would "fix" this into a regression.
 //
-// blockDeviceMapping used to be a row here and deliberately is not one now: #669 gave
-// substrate the state to answer it, so it moved to the supported list rather than
-// staying refused. The remaining five still cover all four refusal classes — listed and
+// blockDeviceMapping (#669) and sourceDestCheck (#1738) are answered, from the volume records and
+// the primary interface. The four rows cover all four refusal classes — listed and
 // rejected by AWS, not an attribute at all, listed and unmodelled, and right name in the
-// wrong case — so the list shrank without losing a class.
-// See TestEC2_InstanceBlockDeviceMapping_Attribute for the answer it gives instead.
+// wrong case. See TestEC2_InstanceBlockDeviceMapping_Attribute and
+// TestEC2_InstanceAttribute_RecordedAttributes for the answers those two give.
 func TestEC2_InstanceAttribute_UnknownAttribute(t *testing.T) {
 	t.Parallel()
 	ts := newEC2TestServer(t)
 	id := runInstance(t, ts, map[string]string{"ImageId": ec2TestImage, "InstanceType": "t3.micro"})
 
 	for _, attr := range []string{
-		"enaSupport", // listed by AWS, rejected by AWS
-		"abc",        // not an attribute at all
-		"kernel",     // listed, and unmodelled by substrate
-		"sourceDestCheck",
+		"enaSupport",   // listed by AWS, rejected by AWS
+		"abc",          // not an attribute at all
+		"kernel",       // listed, and unmodelled by substrate
 		"InstanceType", // valid name in the wrong case — the values are case-sensitive
 	} {
 		t.Run(attr, func(t *testing.T) {
@@ -431,6 +430,10 @@ func TestEC2_InstanceAttribute_ModifyRequiresStopped(t *testing.T) {
 			name: "instanceType", param: "InstanceType.Value", attr: "instanceType",
 			value: "t3.2xlarge", read: "instanceType",
 		},
+		{
+			name: "ebsOptimized", param: "EbsOptimized.Value", attr: "ebsOptimized",
+			value: "true", read: "ebsOptimized",
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -459,6 +462,9 @@ func TestEC2_InstanceAttribute_ModifyRequiresStopped(t *testing.T) {
 			case "instanceType":
 				require.NotNil(t, got.InstanceType)
 				assert.Equal(t, "t3.micro", got.InstanceType.Value, "the refused change did not land")
+			case "ebsOptimized":
+				require.NotNil(t, got.EbsOptimized)
+				assert.Equal(t, "false", got.EbsOptimized.Value, "the refused change did not land")
 			}
 
 			// And the same call succeeds once the instance is stopped, which is what

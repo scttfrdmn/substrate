@@ -33,7 +33,7 @@ func journeyEC2DescribeTags(t *testing.T, ts *emulator.TestServer) {
 		t.Fatalf("config: %v", err)
 	}
 	ctx := context.Background()
-	client := ec2.NewFromConfig(cfg, func(o *ec2.Options) { o.RetryMaxAttempts = 1 })
+	client := journeyEC2Client(cfg)
 
 	// Two resources of different types, so resourceType has something to distinguish.
 	run, err := client.RunInstances(ctx, &ec2.RunInstancesInput{

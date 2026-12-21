@@ -152,7 +152,7 @@ func ec2FilterLimitError(detail string) *AWSError {
 // ec2InstanceFilterSpec is DescribeInstances' filter set, from
 // https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_DescribeInstances.html.
 //
-// The widest set of the ten, at 136 names. Substrate evaluates fourteen of them plus
+// The widest set of the ten, at 136 names. Substrate evaluates seventeen of them plus
 // tag:<key>; the rest describe instance members it does not model.
 func ec2InstanceFilterSpec() ec2FilterSpec {
 	return ec2FilterSpec{
@@ -161,7 +161,8 @@ func ec2InstanceFilterSpec() ec2FilterSpec {
 			"availability-zone", "image-id", "instance-id", "instance-state-code",
 			"instance-state-name", "instance-type", "key-name", "subnet-id", "tag-key",
 			"vpc-id", "instance-lifecycle", "spot-instance-request-id",
-			"architecture", "placement-group-name",
+			"architecture", "placement-group-name", "client-token", "ebs-optimized",
+			"source-dest-check",
 		},
 		accepted: []string{
 			"affinity", "availability-zone-id",
@@ -172,7 +173,7 @@ func ec2InstanceFilterSpec() ec2FilterSpec {
 			"capacity-reservation-specification.capacity-reservation-preference",
 			"capacity-reservation-specification.capacity-reservation-target.capacity-reservation-id",
 			"capacity-reservation-specification.capacity-reservation-target.capacity-reservation-resource-group-arn",
-			"client-token", "current-instance-boot-mode", "dns-name", "ebs-optimized",
+			"current-instance-boot-mode", "dns-name",
 			"ena-support", "enclave-options.enabled", "hibernation-options.configured",
 			"host-id", "hypervisor", "iam-instance-profile.arn",
 			"iam-instance-profile.id", "instance.group-id",
@@ -237,7 +238,7 @@ func ec2InstanceFilterSpec() ec2FilterSpec {
 			"private-dns-name-options.hostname-type", "private-ip-address",
 			"product-code", "product-code.type", "ramdisk-id", "reason", "requester-id",
 			"reservation-id", "root-device-name", "root-device-type",
-			"source-dest-check", "state-reason-code",
+			"state-reason-code",
 			"state-reason-message", "tenancy", "tpm-support", "usage-operation",
 			"usage-operation-update-time", "virtualization-type",
 		},

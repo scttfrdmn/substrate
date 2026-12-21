@@ -1,6 +1,8 @@
 package emulator_test
 
 import (
+	"encoding/json"
+	"encoding/xml"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -8,6 +10,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/scttfrdmn/substrate/emulator"
 )
 
 // #671's surface: a block device mapping real EC2 refuses is refused here too, before
@@ -330,4 +334,195 @@ func TestEC2_BlockDeviceMapping_TemplateMappingRefusedAtLaunch(t *testing.T) {
 	assert.Equal(t,
 		"Invalid block device mapping for /dev/sdf: you must specify either a snapshot ID or a volume size",
 		msg, "a template-carried mapping is refused at launch, where it materializes")
+}
+
+// TestEC2_BlockDeviceMapping_AnOverrideTakesTheImageDevicesSize pins that a launch mapping
+// naming one of the AMI's own devices, with neither a snapshot nor a size, overrides that device
+// rather than being refused: the user guide's override example names an AMI device with only
+// Ebs.VolumeSize and says "you don't need to specify the snapshot ID again". A root override
+// carrying only Ebs.Encrypted is what Terraform's aws_instance root_block_device sends.
+func TestEC2_BlockDeviceMapping_AnOverrideTakesTheImageDevicesSize(t *testing.T) {
+	t.Parallel()
+	ts := newEC2TestServer(t)
+	_, snapshotID := ec2ImageWithSnapshot(t, ts)
+	registered := ec2CreateImageID(t, ts, map[string]string{
+		"Action": "RegisterImage", "Name": "with-a-data-device", "RootDeviceName": "/dev/sda1",
+		"BlockDeviceMapping.1.DeviceName": "/dev/sda1", "BlockDeviceMapping.1.Ebs.SnapshotId": snapshotID,
+		"BlockDeviceMapping.2.DeviceName": "/dev/sdh", "BlockDeviceMapping.2.Ebs.VolumeSize": "30",
+	})
+	for _, tc := range []struct {
+		name, image, device, size string
+	}{
+		{"the bundled image's root device", ec2TestImage, "/dev/xvda", "8"},
+		{"a registered image's data device", registered, "/dev/sdh", "30"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			id := runInstance(t, ts, map[string]string{
+				"ImageId":                         tc.image,
+				"BlockDeviceMapping.1.DeviceName": tc.device, "BlockDeviceMapping.1.Ebs.Encrypted": "true",
+			})
+			var out struct {
+				Volumes []struct {
+					Size      string `xml:"size"`
+					Encrypted string `xml:"encrypted"`
+					Device    string `xml:"attachmentSet>item>device"`
+				} `xml:"volumeSet>item"`
+			}
+			ec2FleetXML(t, ts, map[string]string{
+				"Action": "DescribeVolumes", "Filter.1.Name": "attachment.instance-id", "Filter.1.Value.1": id,
+			}, &out)
+			found := false
+			for _, v := range out.Volumes {
+				if v.Device == tc.device {
+					found = true
+					assert.Equal(t, tc.size, v.Size, "the override takes the image device's size")
+					assert.Equal(t, "true", v.Encrypted, "and the encryption it names")
+				}
+			}
+			assert.Truef(t, found, "no volume at %s: %+v", tc.device, out.Volumes)
+		})
+	}
+}
+
+// TestEC2_BlockDeviceMapping_AnOverrideKeepsTheImageDevicesConfiguration pins that an override
+// takes what it leaves unset from the AMI's device — its type, provisioned IOPS and encryption,
+// here from an encrypted snapshot — and changes only what it states.
+func TestEC2_BlockDeviceMapping_AnOverrideKeepsTheImageDevicesConfiguration(t *testing.T) {
+	t.Parallel()
+	p, ctx, _ := setupEC2WirePlugin(t)
+	volume := ec2WireElement(t, "CreateVolume", ec2Wire(t, p, ctx, "CreateVolume", map[string]string{
+		"AvailabilityZone": "us-east-1a", "Size": "20", "Encrypted": "true",
+	}), "volumeId")
+	snapshot := ec2WireElement(t, "CreateSnapshot", ec2Wire(t, p, ctx, "CreateSnapshot", map[string]string{
+		"VolumeId": volume,
+	}), "snapshotId")
+	image := ec2WireElement(t, "RegisterImage", ec2Wire(t, p, ctx, "RegisterImage", map[string]string{
+		"Name": "provisioned-data-device", "RootDeviceName": "/dev/sda1",
+		"BlockDeviceMapping.1.DeviceName": "/dev/sda1", "BlockDeviceMapping.1.Ebs.VolumeSize": "8",
+		"BlockDeviceMapping.2.DeviceName": "/dev/sdh", "BlockDeviceMapping.2.Ebs.SnapshotId": snapshot,
+		"BlockDeviceMapping.2.Ebs.VolumeType": "gp3", "BlockDeviceMapping.2.Ebs.Iops": "6000",
+	}), "imageId")
+
+	launched := ec2WireElement(t, "RunInstances", ec2Wire(t, p, ctx, "RunInstances", map[string]string{
+		"ImageId": image, "MinCount": "1", "MaxCount": "1",
+		"BlockDeviceMapping.1.DeviceName": "/dev/sdh", "BlockDeviceMapping.1.Ebs.DeleteOnTermination": "true",
+	}), "instanceId")
+	var out struct {
+		Volumes []struct {
+			Size                string `xml:"size"`
+			VolumeType          string `xml:"volumeType"`
+			IOPS                string `xml:"iops"`
+			Encrypted           string `xml:"encrypted"`
+			Device              string `xml:"attachmentSet>item>device"`
+			DeleteOnTermination string `xml:"attachmentSet>item>deleteOnTermination"`
+		} `xml:"volumeSet>item"`
+	}
+	require.NoError(t, xml.Unmarshal(ec2Wire(t, p, ctx, "DescribeVolumes", map[string]string{
+		"Filter.1.Name": "attachment.instance-id", "Filter.1.Value.1": launched,
+	}), &out))
+	for _, v := range out.Volumes {
+		if v.Device != "/dev/sdh" {
+			continue
+		}
+		assert.Equal(t, "20", v.Size, "the snapshot's size")
+		assert.Equal(t, "gp3", v.VolumeType, "the image device's type")
+		assert.Equal(t, "6000", v.IOPS, "the image device's IOPS")
+		assert.Equal(t, "true", v.Encrypted, "the snapshot's encryption")
+		assert.Equal(t, "true", v.DeleteOnTermination, "and the one member the override states")
+		return
+	}
+	t.Fatalf("no volume at /dev/sdh: %+v", out.Volumes)
+}
+
+// TestEC2_BlockDeviceMapping_AnImageWithoutAnEBSRootStillHasItsRoot pins that an AMI whose mapping
+// holds only instance store and NoDevice entries still has its root device: a launch that maps the
+// root with only Ebs.Encrypted gets the 8 GiB root volume, encrypted, rather than being refused for
+// naming no snapshot or size.
+func TestEC2_BlockDeviceMapping_AnImageWithoutAnEBSRootStillHasItsRoot(t *testing.T) {
+	t.Parallel()
+	p, ctx, _ := setupEC2WirePlugin(t)
+	image := ec2WireElement(t, "RegisterImage", ec2Wire(t, p, ctx, "RegisterImage", map[string]string{
+		"Name": "instance-store-only", "RootDeviceName": "/dev/xvda",
+		"BlockDeviceMapping.1.DeviceName": "/dev/sdb", "BlockDeviceMapping.1.VirtualName": "ephemeral0",
+		"BlockDeviceMapping.2.DeviceName": "/dev/sdc", "BlockDeviceMapping.2.NoDevice": "",
+	}), "imageId")
+
+	launched := ec2WireElement(t, "RunInstances", ec2Wire(t, p, ctx, "RunInstances", map[string]string{
+		"ImageId": image, "MinCount": "1", "MaxCount": "1",
+		"BlockDeviceMapping.1.DeviceName": "/dev/xvda", "BlockDeviceMapping.1.Ebs.Encrypted": "true",
+	}), "instanceId")
+	var out struct {
+		Volumes []struct {
+			Size      string `xml:"size"`
+			Encrypted string `xml:"encrypted"`
+			Device    string `xml:"attachmentSet>item>device"`
+		} `xml:"volumeSet>item"`
+	}
+	require.NoError(t, xml.Unmarshal(ec2Wire(t, p, ctx, "DescribeVolumes", map[string]string{
+		"Filter.1.Name": "attachment.instance-id", "Filter.1.Value.1": launched,
+	}), &out))
+	require.Len(t, out.Volumes, 1, "the root volume alone: %+v", out.Volumes)
+	assert.Equal(t, "/dev/xvda", out.Volumes[0].Device)
+	assert.Equal(t, "8", out.Volumes[0].Size, "the default root size")
+	assert.Equal(t, "true", out.Volumes[0].Encrypted, "the one member the override states")
+}
+
+// TestEC2_BlockDeviceMapping_ATemplateSizeWithoutItsRawStringIsKept pins that an override's size
+// is the request's whenever it has one: a launch template recorded before #671 carries the size
+// with no raw string, and its 100 GiB root stays 100 GiB rather than taking the image's 8.
+func TestEC2_BlockDeviceMapping_ATemplateSizeWithoutItsRawStringIsKept(t *testing.T) {
+	t.Parallel()
+	p, ctx, state := setupEC2WirePlugin(t)
+	image := emulator.BundledImageID(ec2WireRegion, ec2TestImageParameter)
+	template := ec2WireElement(t, "CreateLaunchTemplate", ec2Wire(t, p, ctx, "CreateLaunchTemplate", map[string]string{
+		"LaunchTemplateName":                                     "pre-671",
+		"LaunchTemplateData.ImageId":                             image,
+		"LaunchTemplateData.BlockDeviceMapping.1.DeviceName":     "/dev/xvda",
+		"LaunchTemplateData.BlockDeviceMapping.1.Ebs.VolumeSize": "100",
+	}), "launchTemplateId")
+
+	key := "lt:" + ec2WireAccount + "/" + ec2WireRegion + "/" + template
+	raw, err := state.Get(t.Context(), "ec2", key)
+	require.NoError(t, err)
+	var record any
+	require.NoError(t, json.Unmarshal(raw, &record))
+	var dropRaw func(v any) int
+	dropRaw = func(v any) int {
+		n := 0
+		switch v := v.(type) {
+		case map[string]any:
+			if _, ok := v["volume_size_raw"]; ok {
+				delete(v, "volume_size_raw")
+				n++
+			}
+			for _, child := range v {
+				n += dropRaw(child)
+			}
+		case []any:
+			for _, child := range v {
+				n += dropRaw(child)
+			}
+		}
+		return n
+	}
+	require.Positive(t, dropRaw(record), "the template recorded a raw size to remove")
+	raw, err = json.Marshal(record)
+	require.NoError(t, err)
+	require.NoError(t, state.Put(t.Context(), "ec2", key, raw))
+
+	launched := ec2WireElement(t, "RunInstances", ec2Wire(t, p, ctx, "RunInstances", map[string]string{
+		"LaunchTemplate.LaunchTemplateId": template, "MinCount": "1", "MaxCount": "1",
+	}), "instanceId")
+	var out struct {
+		Volumes []struct {
+			Size   string `xml:"size"`
+			Device string `xml:"attachmentSet>item>device"`
+		} `xml:"volumeSet>item"`
+	}
+	require.NoError(t, xml.Unmarshal(ec2Wire(t, p, ctx, "DescribeVolumes", map[string]string{
+		"Filter.1.Name": "attachment.instance-id", "Filter.1.Value.1": launched,
+	}), &out))
+	require.Len(t, out.Volumes, 1)
+	assert.Equal(t, "/dev/xvda", out.Volumes[0].Device)
+	assert.Equal(t, "100", out.Volumes[0].Size, "the template's size, not the image's")
 }

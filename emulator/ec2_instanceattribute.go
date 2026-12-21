@@ -6,6 +6,7 @@ import (
 	"encoding/xml"
 	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 )
 
@@ -16,11 +17,12 @@ import (
 //	productCodes | sourceDestCheck | groupSet | ebsOptimized | sriovNetSupport |
 //	enaSupport | enclaveOptions | disableApiStop
 //
-// Substrate reads the five that correspond to state it actually holds. The rest are
+// Substrate reads the nine that correspond to state it actually holds: the instance's own
+// record for most, its primary network interface for sourceDestCheck (#1738). The rest are
 // deliberately rejected rather than answered with a default: reporting
-// sourceDestCheck as false, say, would be indistinguishable from a real instance
-// that has it disabled, and a consumer asserting on it would get a green test built
-// on a value substrate invented. An error is the honest answer, and it is the same
+// rootDeviceName as /dev/xvda, say, would be indistinguishable from a real instance
+// whose root device is named that, and a consumer asserting on it would get a green test
+// built on a value substrate invented. An error is the honest answer, and it is the same
 // error real EC2 gives for a name it does not accept.
 //
 // enaSupport is the case that makes this concrete. It is in the Valid Values list,
@@ -33,7 +35,79 @@ const (
 	ec2AttrGroupSet              = "groupSet"
 	ec2AttrDisableAPITermination = "disableApiTermination"
 	ec2AttrBlockDeviceMapping    = "blockDeviceMapping"
+	ec2AttrShutdownBehavior      = "instanceInitiatedShutdownBehavior"
+	ec2AttrDisableAPIStop        = "disableApiStop"
+	ec2AttrEbsOptimized          = "ebsOptimized"
+	ec2AttrSourceDestCheck       = "sourceDestCheck"
 )
+
+// ec2ShutdownBehaviorStop and ec2ShutdownBehaviorTerminate are ShutdownBehavior's published
+// values; stop is the default RunInstances documents.
+const (
+	ec2ShutdownBehaviorStop      = "stop"
+	ec2ShutdownBehaviorTerminate = "terminate"
+)
+
+// ec2CheckShutdownBehavior refuses an InstanceInitiatedShutdownBehavior that is not one of
+// ShutdownBehavior's published values with InvalidParameterValue. The message is substrate's own:
+// no page publishes one for this refusal.
+func ec2CheckShutdownBehavior(param, value string) *AWSError {
+	switch value {
+	case ec2ShutdownBehaviorStop, ec2ShutdownBehaviorTerminate:
+		return nil
+	default:
+		return ec2InvalidParameterValue(param, value, "Valid values: stop, terminate.")
+	}
+}
+
+// ec2InstanceShutdownBehavior returns inst's instance-initiated shutdown behavior, reporting an
+// instance from an event log predating the field as stop, the published default.
+func ec2InstanceShutdownBehavior(inst EC2Instance) string {
+	if inst.InstanceInitiatedShutdownBehavior == "" {
+		return ec2ShutdownBehaviorStop
+	}
+	return inst.InstanceInitiatedShutdownBehavior
+}
+
+// ec2InstanceSourceDestCheck returns inst's sourceDestCheck, which is its primary interface's —
+// the instance-level view of the attribute, as [ec2InstanceGroups] is of the groups — or true,
+// EC2's default, for an instance with no primary interface (a terminated one). That the
+// instance's value is the primary interface's is substrate's reading: neither
+// ModifyInstanceAttribute's page nor the Instance shape says which interface it is, and the
+// primary is the one whose values Instance reports at its top level.
+func ec2InstanceSourceDestCheck(inst EC2Instance, idx *ec2InterfaceIndex) bool {
+	if idx == nil {
+		return true
+	}
+	for _, rec := range ec2InstanceInterfaces(inst, idx) {
+		if ec2IsPrimaryAttachment(rec.Attachment) {
+			return !rec.SourceDestCheckDisabled
+		}
+	}
+	return true
+}
+
+// ec2StopProtectedError reports that StopInstances may not stop instanceID, or TerminateInstances
+// terminate it, because stop protection is enabled.
+//
+// The code and the message are observed: the StopInstances answer quoted in the AWS re:Post
+// question "Unable to stop EC2 instance" and, from boto3, in cloud-custodian#8007 is
+// "OperationNotPermitted … The instance 'i-…' may not be stopped. Modify its 'disableApiStop'
+// instance attribute and try again.", and cloud-custodian#7597 quotes TerminateInstances' answer
+// with "may not be terminated" in its place.
+// That stop protection blocks a termination at all is the stop protection guide's: "Stop
+// protection not only prevents your instance from being accidentally stopped, but also from
+// accidental termination when using the console, AWS CLI, or API." The message names the verb the
+// refused operation would have applied.
+func ec2StopProtectedError(instanceID, verb string) *AWSError {
+	return &AWSError{
+		Code: "OperationNotPermitted",
+		Message: fmt.Sprintf(
+			"The instance '%s' may not be %s. Modify its 'disableApiStop' instance attribute and try again.",
+			instanceID, verb),
+		HTTPStatus: http.StatusBadRequest,
+	}
+}
 
 // ec2InstanceAttributeXML is one DescribeInstanceAttribute response.
 //
@@ -69,6 +143,14 @@ type ec2InstanceAttributeXML struct {
 	// <groupSet></groupSet>, and a caller asking for userData would be told the
 	// instance has no security groups. A nil pointer is skipped outright.
 	Groups *ec2GroupSetXML `xml:"groupSet,omitempty"`
+
+	// ShutdownBehavior, DisableAPIStop, EbsOptimized and SourceDestCheck are the four attributes
+	// read off the record and the primary interface (#1738). The three booleans are
+	// AttributeBooleanValue, which renders as AttributeValue does: a <value> child, true or false.
+	ShutdownBehavior *ec2AttributeValueXML `xml:"instanceInitiatedShutdownBehavior,omitempty"`
+	DisableAPIStop   *ec2AttributeValueXML `xml:"disableApiStop,omitempty"`
+	EbsOptimized     *ec2AttributeValueXML `xml:"ebsOptimized,omitempty"`
+	SourceDestCheck  *ec2AttributeValueXML `xml:"sourceDestCheck,omitempty"`
 
 	// BlockDeviceMappings is the other non-AttributeValue attribute substrate answers,
 	// and it is a pointer for the same reason Groups is (#669). AWS publishes no
@@ -163,6 +245,18 @@ func (p *EC2Plugin) describeInstanceAttribute(reqCtx *RequestContext, req *AWSRe
 			return nil, idxErr
 		}
 		resp.Groups = &ec2GroupSetXML{Items: p.ec2GroupItems(reqCtx, ec2InstanceGroups(*inst, idx))}
+	case ec2AttrShutdownBehavior:
+		resp.ShutdownBehavior = &ec2AttributeValueXML{Value: ec2InstanceShutdownBehavior(*inst)}
+	case ec2AttrDisableAPIStop:
+		resp.DisableAPIStop = &ec2AttributeValueXML{Value: strconv.FormatBool(inst.DisableAPIStop)}
+	case ec2AttrEbsOptimized:
+		resp.EbsOptimized = &ec2AttributeValueXML{Value: strconv.FormatBool(inst.EbsOptimized)}
+	case ec2AttrSourceDestCheck:
+		idx, idxErr := p.ec2InterfacesByInstance(reqCtx.AccountID, reqCtx.Region)
+		if idxErr != nil {
+			return nil, idxErr
+		}
+		resp.SourceDestCheck = &ec2AttributeValueXML{Value: strconv.FormatBool(ec2InstanceSourceDestCheck(*inst, idx))}
 	case ec2AttrBlockDeviceMapping:
 		// Derived from the volume records rather than from the launch's recorded
 		// mappings, so the answer tracks attachments made and broken after launch; see
@@ -183,7 +277,8 @@ func (p *EC2Plugin) describeInstanceAttribute(reqCtx *RequestContext, req *AWSRe
 func ec2AttributeSupported(attr string) bool {
 	switch attr {
 	case ec2AttrUserData, ec2AttrInstanceType, ec2AttrGroupSet, ec2AttrDisableAPITermination,
-		ec2AttrBlockDeviceMapping:
+		ec2AttrBlockDeviceMapping, ec2AttrShutdownBehavior, ec2AttrDisableAPIStop, ec2AttrEbsOptimized,
+		ec2AttrSourceDestCheck:
 		return true
 	default:
 		return false
@@ -218,6 +313,11 @@ func ec2UnknownInstanceAttribute(attr string) *AWSError {
 // client-error table's IncorrectInstanceState entry says "some instance attributes,
 // such as user data, can only be modified if the instance is in a 'stopped' state".
 //
+// ebsOptimized is gated by the EBS-optimization page of the EC2 user guide
+// (https://github.com/awsdocs/amazon-ec2-user-guide-windows/blob/master/doc_source/ebs-optimized.md):
+// "You can enable or disable optimization for an existing instance by modifying its Amazon
+// EBS–optimized instance attribute. If the instance is running, you must stop it first."
+//
 // disableApiTermination is deliberately absent. RunInstances' reference says it
 // plainly: "You can enable termination protection when you launch an instance, while
 // the instance is running, or while the instance is stopped." Gating it would refuse
@@ -226,6 +326,7 @@ func ec2UnknownInstanceAttribute(attr string) *AWSError {
 var ec2ModifiableWhenStopped = map[string]string{
 	ec2AttrUserData:     "UserData.Value",
 	ec2AttrInstanceType: "InstanceType.Value",
+	ec2AttrEbsOptimized: "EbsOptimized.Value",
 }
 
 // ec2IncorrectInstanceState returns the error for modifying a stopped-only attribute
@@ -297,7 +398,7 @@ func errOrAWS(err error, awsErr *AWSError) error {
 // define — but the map is walked in a fixed order anyway, since a nondeterministic
 // error from a fixed request is the opposite of what this emulator is for.
 func ec2AttributeModificationState(params map[string]string) string {
-	for _, attr := range []string{ec2AttrUserData, ec2AttrInstanceType} {
+	for _, attr := range []string{ec2AttrUserData, ec2AttrInstanceType, ec2AttrEbsOptimized} {
 		if _, ok := params[ec2ModifiableWhenStopped[attr]]; ok {
 			return attr
 		}
