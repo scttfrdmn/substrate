@@ -210,3 +210,53 @@ func TestEKS_AccessEntriesPage(t *testing.T) {
 	assert.Len(t, rest["accessEntries"], 2, "three entries and the creator's")
 	assert.Nil(t, rest["nextToken"])
 }
+
+// TestEKS_ChildrenOfAMissingCluster checks that every Fargate-profile and identity-provider read
+// or delete names the missing cluster as not found.
+func TestEKS_ChildrenOfAMissingCluster(t *testing.T) {
+	t.Parallel()
+	e := newEKSEnv(t)
+	ref := map[string]any{"identityProviderConfig": map[string]any{"type": "oidc", "name": "corp"}}
+	for _, tc := range []struct {
+		name, method, path string
+		body               any
+	}{
+		{"list Fargate profiles", "GET", "/clusters/none/fargate-profiles", nil},
+		{"describe a Fargate profile", "GET", "/clusters/none/fargate-profiles/fp", nil},
+		{"delete a Fargate profile", "DELETE", "/clusters/none/fargate-profiles/fp", nil},
+		{"list identity provider configs", "GET", "/clusters/none/identity-provider-configs", nil},
+		{"describe an identity provider config", "POST", "/clusters/none/identity-provider-configs/describe", ref},
+		{"disassociate an identity provider config", "POST", "/clusters/none/identity-provider-configs/disassociate", ref},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e.refused(http.StatusNotFound, "ResourceNotFoundException", tc.method, tc.path, tc.body)
+		})
+	}
+}
+
+// TestEKS_SeededListingsDropWhatHasGone checks that a Fargate listing omits a profile whose seeded
+// delete has run its course, and that a failed seeded disassociation leaves the config in place.
+func TestEKS_SeededListingsDropWhatHasGone(t *testing.T) {
+	t.Parallel()
+	e := newEKSEnv(t)
+	e.cluster("gone", nil)
+	e.control("POST", "/v1/eks/fargate-profile-status", map[string]any{"clusterName": "gone", "fargateProfileName": "fp", "pendingObservations": 1})
+	e.ok("POST", "/clusters/gone/fargate-profiles", map[string]any{"fargateProfileName": "fp",
+		"podExecutionRoleArn": "arn:aws:iam::123456789012:role/pods", "selectors": []any{map[string]any{"namespace": "a"}}})
+	assert.Equal(t, []any{"fp"}, e.ok("GET", "/clusters/gone/fargate-profiles", nil)["fargateProfileNames"])
+	e.ok("DELETE", "/clusters/gone/fargate-profiles/fp", nil)
+	assert.Equal(t, "DELETING", e.ok("DELETE", "/clusters/gone/fargate-profiles/fp", nil)["fargateProfile"].(map[string]any)["status"],
+		"a second delete while DELETING answers the same")
+	assert.Equal(t, []any{"fp"}, e.ok("GET", "/clusters/gone/fargate-profiles", nil)["fargateProfileNames"])
+	assert.Empty(t, e.ok("GET", "/clusters/gone/fargate-profiles", nil)["fargateProfileNames"])
+
+	oidc := map[string]any{"identityProviderConfigName": "corp", "issuerUrl": "https://issuer.example.com", "clientId": "kubernetes"}
+	e.ok("POST", "/clusters/gone/identity-provider-configs/associate", map[string]any{"oidc": oidc})
+	e.control("POST", "/v1/eks/update-status", map[string]any{"updateId": "*", "pendingObservations": 0, "finalStatus": "Failed",
+		"errors": []any{map[string]any{"errorCode": "AccessDenied", "errorMessage": "denied"}}})
+	ref := map[string]any{"identityProviderConfig": map[string]any{"type": "oidc", "name": "corp"}}
+	assert.Equal(t, "Failed", e.ok("POST", "/clusters/gone/identity-provider-configs/disassociate", ref)["update"].(map[string]any)["status"])
+	assert.Equal(t, []any{map[string]any{"type": "oidc", "name": "corp"}},
+		e.ok("GET", "/clusters/gone/identity-provider-configs", nil)["identityProviderConfigs"], "a failed update leaves the config")
+	e.refused(http.StatusBadRequest, "InvalidParameterException", "POST", "/clusters/gone/identity-provider-configs/describe", "not an object")
+}
