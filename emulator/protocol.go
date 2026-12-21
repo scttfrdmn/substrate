@@ -156,8 +156,8 @@ func detectQueryMode(r *http.Request) bool {
 	return strings.EqualFold(r.Header.Get(headerQueryMode), "true")
 }
 
-// rpcV2CBORTargetConflict reports whether r declares RPC v2 CBOR *and* carries a target
-// header, which the specification requires a server to reject.
+// rpcV2CBORTargetConflict reports whether r is an RPC v2 CBOR request *and* carries a
+// target header, which the specification requires a server to reject.
 //
 // The rule is not pedantry. X-Amz-Target names the operation for the JSON RPC
 // protocols, and RPC v2 CBOR names it in the path; a request carrying both is telling
@@ -165,14 +165,28 @@ func detectQueryMode(r *http.Request) bool {
 // on X-Amz-Target first (parser.go), so honoring such a request would mean answering
 // CBOR to whatever the *target* named, silently ignoring the path the client actually
 // addressed.
+//
+// The test is [detectWireProtocol]'s classification, not the Smithy-Protocol header
+// alone: a CBOR body at an RPC v2 path is served as CBOR without the header, so it is
+// refused without it too.
 func rpcV2CBORTargetConflict(r *http.Request) bool {
-	if r == nil {
-		return false
-	}
-	if !strings.Contains(r.Header.Get(headerSmithyProtocol), smithyProtocolRPCV2CBOR) {
+	if r == nil || detectWireProtocol(r) != WireRPCV2CBOR {
 		return false
 	}
 	return r.Header.Get("X-Amz-Target") != "" || r.Header.Get("X-Amzn-Target") != ""
+}
+
+// rpcV2CBORTargetConflictError is the refusal for a request [rpcV2CBORTargetConflict]
+// matches. The specification mandates the rejection without naming a code, so the code is
+// substrate's choice: SerializationException, which is what AWS returns for a
+// framing-level protocol violation and what both reference clients classify as a
+// non-retryable client error (#757). The message is substrate's own.
+func rpcV2CBORTargetConflictError() *AWSError {
+	return &AWSError{
+		Code:       "SerializationException",
+		Message:    "a request declaring Smithy-Protocol: rpc-v2-cbor must not carry an X-Amz-Target header",
+		HTTPStatus: http.StatusBadRequest,
+	}
 }
 
 // queryErrorHeader builds the x-amzn-query-error value for an error: the query

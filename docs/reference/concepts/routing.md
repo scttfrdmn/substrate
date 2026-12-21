@@ -137,7 +137,10 @@ Substrate serves both. The plugins speak JSON 1.1, and a bridge in the plugin re
 - **Routing.** A CBOR request is `POST /service/{ServiceName}/operation/{Operation}`. The service
   name is the Smithy service shape's name, which is also the JSON model's target prefix, so the
   path segment is reduced exactly as an `X-Amz-Target` namespace is: `Amazon` stripped, the
-  `_v20170314` version suffix stripped, lowercased, aliased.
+  `_v20170314` version suffix stripped, lowercased, aliased. A CBOR request that also carries an
+  `X-Amz-Target` or `X-Amzn-Target` is refused `SerializationException` at 400, whether the
+  `Smithy-Protocol` header or a CBOR body at that path made it CBOR, because the two can name
+  different operations.
 - **The request.** The CBOR body is decoded and handed to the plugin as the JSON 1.1 request a
   botocore client would have sent, with a timestamp as epoch seconds and a blob as base64. The
   request the event log records is the CBOR one, so a replay goes through the bridge again.

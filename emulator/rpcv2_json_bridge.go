@@ -64,7 +64,15 @@ func rpcv2Bridged(req *AWSRequest) bool {
 
 // routeRPCV2Bridged serves a bridged request: it hands p the JSON form of req and answers p's
 // JSON response in CBOR. An error from p is returned as it is, for the server to serialize.
+//
+// A request carrying a target header is refused as the server refuses it
+// ([rpcV2CBORTargetConflict]), because the parser names the operation from the target and the
+// bridge would then run what the target named rather than what the path did. The server never
+// routes one here; an in-process caller of [PluginRegistry.RouteRequest] can.
 func routeRPCV2Bridged(p Plugin, ctx *RequestContext, req *AWSRequest) (*AWSResponse, error) {
+	if rpcv2CarriesTarget(req.Headers) {
+		return nil, rpcV2CBORTargetConflictError()
+	}
 	jsonReq, err := rpcv2JSONRequest(req)
 	if err != nil {
 		return nil, err
@@ -74,6 +82,17 @@ func routeRPCV2Bridged(p Plugin, ctx *RequestContext, req *AWSRequest) (*AWSResp
 		return resp, err
 	}
 	return rpcv2CBORResponse(req.Service, req.Operation, resp)
+}
+
+// rpcv2CarriesTarget reports whether headers hold a non-empty X-Amz-Target or X-Amzn-Target,
+// in any case.
+func rpcv2CarriesTarget(headers map[string]string) bool {
+	for k, v := range headers {
+		if v != "" && (strings.EqualFold(k, "X-Amz-Target") || strings.EqualFold(k, "X-Amzn-Target")) {
+			return true
+		}
+	}
+	return false
 }
 
 // rpcv2JSONRequest returns the JSON request a bridged plugin reads for the CBOR request req,

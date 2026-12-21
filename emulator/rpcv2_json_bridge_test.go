@@ -2,6 +2,7 @@ package emulator_test
 
 import (
 	"bytes"
+	"context"
 	"encoding/hex"
 	"io"
 	"math"
@@ -539,4 +540,102 @@ func TestRPCV2Bridge_JourneysReplay(t *testing.T) {
 	assert.IsType(t, time.Time{}, pipelines[0].(map[string]any)["updated"])
 
 	ts.AssertReplay(t)
+}
+
+// rpcv2Raw posts body to path on ts with exactly headers, so a test can send a combination no SDK
+// sends.
+func rpcv2Raw(t *testing.T, ts *emulator.TestServer, path string, headers map[string]string, body []byte) (*http.Response, []byte) {
+	t.Helper()
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, ts.URL+path, bytes.NewReader(body))
+	require.NoError(t, err)
+	for k, v := range headers {
+		req.Header.Set(k, v)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	require.NoError(t, err)
+	defer resp.Body.Close() //nolint:errcheck
+	got, err := io.ReadAll(resp.Body)
+	require.NoError(t, err)
+	return resp, got
+}
+
+// TestRPCV2Bridge_RefusesATargetBesideTheCBORPath sends a CBOR body to a Cloud Map RPC v2 path with
+// a target naming CodeBuild's DeleteProject. The parser names the operation from the target, so
+// honoring the request would delete a CodeBuild project and answer it as Cloud Map's GetNamespace.
+// It is refused whether the Smithy-Protocol header or the CBOR body at the RPC v2 path made it a
+// CBOR request, and the project survives.
+func TestRPCV2Bridge_RefusesATargetBesideTheCBORPath(t *testing.T) {
+	t.Parallel()
+	ts := emulator.StartTestServer(t)
+	rpcv2OK(t, ts, "codebuild", "CreateProject", cmap(
+		kv("name", "kept"), kv("serviceRole", "arn:aws:iam::123456789012:role/build"),
+		kv("source", cmap(kv("type", "NO_SOURCE"), kv("buildspec", "version: 0.2"))),
+		kv("artifacts", cmap(kv("type", "NO_ARTIFACTS"))),
+		kv("environment", cmap(kv("type", "LINUX_CONTAINER"), kv("image", "aws/codebuild/standard:7.0"),
+			kv("computeType", "BUILD_GENERAL1_SMALL"))),
+	))
+	body, err := emulator.CBOREncodeForTest(cmap(kv("name", "kept")))
+	require.NoError(t, err)
+
+	const target = "CodeBuild_20161006.DeleteProject"
+	for name, headers := range map[string]map[string]string{
+		"CBOR body at the path, no Smithy-Protocol": {"Content-Type": "application/cbor", "X-Amz-Target": target},
+		"Smithy-Protocol header":                    {"Smithy-Protocol": "rpc-v2-cbor", "Content-Type": "application/cbor", "X-Amz-Target": target},
+		"X-Amzn-Target":                             {"Content-Type": "application/cbor", "X-Amzn-Target": target},
+	} {
+		resp, raw := rpcv2Raw(t, ts, "/service/Route53AutoNaming_v20170314/operation/GetNamespace", headers, body)
+		assert.Equal(t, http.StatusBadRequest, resp.StatusCode, "%s: %x", name, raw)
+		assert.Equal(t, "application/cbor", resp.Header.Get("Content-Type"), name)
+		decoded, err := emulator.CBORDecodeForTest(raw)
+		require.NoError(t, err, "%s: %x", name, raw)
+		doc, ok := decoded.(map[string]any)
+		require.True(t, ok, "%s answered a CBOR %T", name, decoded)
+		assert.Equal(t, "SerializationException", doc["__type"], name)
+		assert.Equal(t, "a request declaring Smithy-Protocol: rpc-v2-cbor must not carry an X-Amz-Target header",
+			doc["message"], name)
+	}
+
+	projects := rpcv2OK(t, ts, "codebuild", "BatchGetProjects", cmap(kv("names", []any{"kept"})))
+	assert.Len(t, projects["projects"], 1, "the target's DeleteProject must not have run")
+}
+
+// rpcv2SpyPlugin stands in for a bridged plugin and counts the requests it is handed.
+type rpcv2SpyPlugin struct{ calls int }
+
+func (p *rpcv2SpyPlugin) Name() string                                            { return "codebuild" }
+func (p *rpcv2SpyPlugin) Initialize(context.Context, emulator.PluginConfig) error { return nil }
+func (p *rpcv2SpyPlugin) Shutdown(context.Context) error                          { return nil }
+func (p *rpcv2SpyPlugin) HandleRequest(*emulator.RequestContext, *emulator.AWSRequest) (*emulator.AWSResponse, error) {
+	p.calls++
+	return &emulator.AWSResponse{StatusCode: http.StatusOK, Body: []byte("{}")}, nil
+}
+
+// TestRPCV2Bridge_RouteRequestRefusesATarget covers an in-process caller of RouteRequest, which no
+// server gate stands in front of: a bridged CBOR request carrying a target header in any case is
+// refused before the plugin sees it, and one without is served.
+func TestRPCV2Bridge_RouteRequestRefusesATarget(t *testing.T) {
+	t.Parallel()
+	spy := &rpcv2SpyPlugin{}
+	registry := emulator.NewPluginRegistry()
+	registry.Register(spy)
+
+	for _, header := range []string{"X-Amz-Target", "x-amz-target", "X-Amzn-Target"} {
+		_, err := registry.RouteRequest(&emulator.RequestContext{}, &emulator.AWSRequest{
+			Service: "codebuild", Operation: "DeleteProject", Protocol: emulator.WireRPCV2CBOR,
+			Headers: map[string]string{"Smithy-Protocol": "rpc-v2-cbor", header: "CodeBuild_20161006.DeleteProject"},
+		})
+		var awsErr *emulator.AWSError
+		require.ErrorAs(t, err, &awsErr, header)
+		assert.Equal(t, "SerializationException", awsErr.Code, header)
+		assert.Equal(t, http.StatusBadRequest, awsErr.HTTPStatus, header)
+	}
+	assert.Zero(t, spy.calls, "a refused request must not reach the plugin")
+
+	resp, err := registry.RouteRequest(&emulator.RequestContext{}, &emulator.AWSRequest{
+		Service: "codebuild", Operation: "ListProjects", Protocol: emulator.WireRPCV2CBOR,
+		Headers: map[string]string{"Smithy-Protocol": "rpc-v2-cbor", "X-Amz-Target": ""},
+	})
+	require.NoError(t, err)
+	assert.Equal(t, []byte{0xa0}, resp.Body)
+	assert.Equal(t, 1, spy.calls)
 }
