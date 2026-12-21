@@ -185,3 +185,69 @@ func TestCFNS3AccessPoint_RefusedUpdate(t *testing.T) {
 	require.Equal(t, http.StatusOK, status, body)
 	assert.Contains(t, body, "role/reader", "the refused policy is not stored")
 }
+
+// TestCFNS3AccessPoint_RollbackRestoresTheAccessPoint asserts a failed update's rollback restores an
+// access point through its updater and completes, whatever the update did to it, while a
+// replacement under a custom Name still fails the update rather than being taken for the existing
+// access point.
+func TestCFNS3AccessPoint_RollbackRestoresTheAccessPoint(t *testing.T) {
+	t.Parallel()
+	const failing = `,"Bad":{"Type":"AWS::S3::AccessPoint","Properties":{"Name":"orphan","Bucket":"cfn-no-such-bucket"}}`
+	stack := func(bucket, apExtra, sibling string) string {
+		return `{"Resources":{
+			"Data":{"Type":"AWS::S3::Bucket","Properties":{"BucketName":"` + bucket + `"}},
+			"AP":{"Type":"AWS::S3::AccessPoint","Properties":{"Name":"cfn-ap","Bucket":{"Ref":"Data"}` +
+			apExtra + `}}` + sibling + `}}`
+	}
+	cases := []struct {
+		name, update, reason string
+	}{
+		{"unchanged", stack("cfn-ap-data", cfnAPPolicy, failing), "Bad (AWS::S3::AccessPoint): NoSuchBucket"},
+		{"policy removed", stack("cfn-ap-data", "", failing), "Bad (AWS::S3::AccessPoint): NoSuchBucket"},
+		{"tag added", stack("cfn-ap-data", cfnAPPolicy+`,"Tags":[{"Key":"team","Value":"data"}]`, failing),
+			"Bad (AWS::S3::AccessPoint): NoSuchBucket"},
+		{"bucket replaced", stack("cfn-ap-data-2", cfnAPPolicy, ""),
+			"AP (AWS::S3::AccessPoint): AccessPointAlreadyOwnedByYou"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			d, _, _, _ := newSweepDeployer(t)
+			ctx := context.Background()
+			created, err := d.Deploy(ctx, stack("cfn-ap-data", cfnAPPolicy, ""), "ap-rollback", nil)
+			require.NoError(t, err)
+			requireNoResourceErrors(t, created)
+
+			updated, err := d.UpdateStack(ctx, tc.update, "ap-rollback", nil, emulator.CFNDeployOptions{})
+			require.NoError(t, err)
+			assert.Equal(t, "UPDATE_ROLLBACK_COMPLETE", updated.Status, updated.StatusReason)
+			assert.Contains(t, updated.StatusReason, tc.reason)
+			assert.NotContains(t, updated.StatusReason, "rollback also failed")
+			requireNoResourceErrors(t, updated)
+
+			status, body := cfnS3Control(t, d, http.MethodGet, "/v20180820/accesspoint/cfn-ap/policy")
+			require.Equal(t, http.StatusOK, status, body)
+			assert.Contains(t, body, "role/reader", "the rollback restores the previous policy")
+			status, body = cfnS3Control(t, d, http.MethodGet,
+				"/v20180820/tags/arn:aws:s3:us-east-1:123456789012:accesspoint/cfn-ap")
+			require.Equal(t, http.StatusOK, status, body)
+			assert.NotContains(t, body, "<Key>team</Key>", "the rollback removes the failed update's tag")
+		})
+	}
+}
+
+// TestCFNS3AccessPoint_AlreadyOwnedIsANameCollision asserts S3 Control's duplicate-name refusal is
+// one a rollback's re-create may clear, and its other refusals are not.
+func TestCFNS3AccessPoint_AlreadyOwnedIsANameCollision(t *testing.T) {
+	t.Parallel()
+	cases := map[string]bool{
+		"AccessPointAlreadyOwnedByYou: Your previous request to create the named accesspoint succeeded " +
+			"and you already own it.": true,
+		"AccessPointAlreadyOwnedByYou":                                                true,
+		"NoSuchAccessPoint: The specified accesspoint does not exist.":                false,
+		"InvalidAccessPoint: The specified accesspoint name or account is not valid.": false,
+	}
+	for recorded, want := range cases {
+		assert.Equal(t, want, emulator.CFNCreateIsExistsForTest(recorded), recorded)
+	}
+}

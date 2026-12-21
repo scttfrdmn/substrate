@@ -176,3 +176,127 @@ func TestS3ControlAuthz_TagConditions(t *testing.T) {
 		})
 	}
 }
+
+// s3controlSeedAP returns a seed writing the access point name, restricted to vpc when vpc is set.
+func s3controlSeedAP(t *testing.T, name, vpc string) func(emulator.StateManager) {
+	t.Helper()
+	return func(state emulator.StateManager) {
+		rec := `{"Name":"` + name + `","Bucket":"b","account_id":"123456789012","region":"us-east-1"`
+		if vpc != "" {
+			rec += `,"vpc_id":"` + vpc + `"`
+		}
+		require.NoError(t, state.Put(context.Background(), "s3control", "access_point:123456789012/us-east-1/"+name, []byte(rec+"}")))
+	}
+}
+
+// TestS3ControlAuthz_AccessPointConditionKeys asserts the access point condition keys the Service
+// Authorization Reference lists on the access point operations are reported:
+// s3:AccessPointNetworkOrigin from CreateAccessPoint's VpcConfiguration or the stored access point,
+// and s3:DataAccessPointAccount and s3:DataAccessPointArn from the access point named.
+//
+// The first two policies are the two ways an organization writes "access points only from a VPC".
+// The S3 User Guide's own service control policy (Configuring IAM policies for using access points,
+// Example 4) denies s3:CreateAccessPoint when s3:AccessPointNetworkOrigin is StringNotEquals "VPC",
+// which with the key unreported would deny every create. The other form denies when the key
+// StringEquals "Internet", which with the key unreported would deny none.
+func TestS3ControlAuthz_AccessPointConditionKeys(t *testing.T) {
+	cond := func(op, key string, values ...string) map[string]map[string]emulator.StringOrSlice {
+		return map[string]map[string]emulator.StringOrSlice{op: {key: emulator.StringOrSlice(values)}}
+	}
+	denyWhere := func(action string, c map[string]map[string]emulator.StringOrSlice) emulator.PolicyDocument {
+		return s3AuthzPolicy([]string{"s3:*"}, emulator.PolicyStatement{
+			Effect: "Deny", Action: emulator.StringOrSlice{action}, Resource: emulator.StringOrSlice{"*"}, Condition: c,
+		})
+	}
+	vpcOnlySCP := denyWhere("s3:CreateAccessPoint", cond("StringNotEquals", "s3:AccessPointNetworkOrigin", "VPC"))
+	noInternet := denyWhere("s3:CreateAccessPoint", cond("StringEquals", "s3:AccessPointNetworkOrigin", "Internet"))
+	keepVPC := denyWhere("s3:DeleteAccessPoint", cond("StringEquals", "s3:AccessPointNetworkOrigin", "VPC"))
+	ownAccount := s3controlAllowOn([]string{"s3:GetAccessPoint"}, "*", cond("StringEquals", "s3:DataAccessPointAccount", "123456789012"))
+	otherAccount := s3controlAllowOn([]string{"s3:GetAccessPoint"}, "*", cond("StringEquals", "s3:DataAccessPointAccount", "999999999999"))
+	prodOnly := s3controlAllowOn([]string{"s3:GetAccessPointPolicy"}, "*",
+		cond("StringLike", "s3:DataAccessPointArn", "arn:aws:s3:us-east-1:123456789012:accesspoint/prod-*"))
+	putIfVPC := s3controlAllowOn([]string{"s3:PutAccessPointPolicy"}, "*", cond("StringEquals", "s3:AccessPointNetworkOrigin", "VPC"))
+
+	vpcBody := s3controlCreateBody("b", "<VpcConfiguration><VpcId>vpc-1</VpcId></VpcConfiguration>")
+	internetBody := s3controlCreateBody("b", "")
+	cases := []struct {
+		name    string
+		doc     emulator.PolicyDocument
+		req     *emulator.AWSRequest
+		seed    func(emulator.StateManager)
+		allowed bool
+		action  string
+	}{
+		{"the documented SCP admits a VPC create", vpcOnlySCP,
+			s3controlAuthzReq(http.MethodPut, "/v20180820/accesspoint/ap", vpcBody, nil), nil, true, ""},
+		{"the documented SCP refuses an Internet create", vpcOnlySCP,
+			s3controlAuthzReq(http.MethodPut, "/v20180820/accesspoint/ap", internetBody, nil), nil, false, "s3:CreateAccessPoint"},
+		{"the documented SCP refuses a VpcConfiguration naming no VPC", vpcOnlySCP,
+			s3controlAuthzReq(http.MethodPut, "/v20180820/accesspoint/ap",
+				s3controlCreateBody("b", "<VpcConfiguration></VpcConfiguration>"), nil), nil, false, "s3:CreateAccessPoint"},
+		{"a Deny on Internet refuses an Internet create", noInternet,
+			s3controlAuthzReq(http.MethodPut, "/v20180820/accesspoint/ap", internetBody, nil), nil, false, "s3:CreateAccessPoint"},
+		{"a Deny on Internet admits a VPC create", noInternet,
+			s3controlAuthzReq(http.MethodPut, "/v20180820/accesspoint/ap", vpcBody, nil), nil, true, ""},
+		{"the stored origin protects a VPC access point", keepVPC,
+			s3controlAuthzReq(http.MethodDelete, "/v20180820/accesspoint/ap", "", nil), s3controlSeedAP(t, "ap", "vpc-1"), false, "s3:DeleteAccessPoint"},
+		{"the stored origin admits an Internet access point", keepVPC,
+			s3controlAuthzReq(http.MethodDelete, "/v20180820/accesspoint/ap", "", nil), s3controlSeedAP(t, "ap", ""), true, ""},
+		{"the owning account", ownAccount,
+			s3controlAuthzReq(http.MethodGet, "/v20180820/accesspoint/ap", "", nil), s3controlSeedAP(t, "ap", ""), true, ""},
+		{"another owning account", otherAccount,
+			s3controlAuthzReq(http.MethodGet, "/v20180820/accesspoint/ap", "", nil), s3controlSeedAP(t, "ap", ""), false, "s3:GetAccessPoint"},
+		{"an access point ARN the pattern matches", prodOnly,
+			s3controlAuthzReq(http.MethodGet, "/v20180820/accesspoint/prod-a/policy", "", nil), nil, true, ""},
+		{"an access point ARN it does not", prodOnly,
+			s3controlAuthzReq(http.MethodGet, "/v20180820/accesspoint/dev-a/policy", "", nil), nil, false, "s3:GetAccessPointPolicy"},
+		// PutAccessPointPolicy's row lists none of the three keys, so a condition on one is unmet.
+		{"PutAccessPointPolicy carries no network origin", putIfVPC,
+			s3controlAuthzReq(http.MethodPut, "/v20180820/accesspoint/ap/policy", "", nil), s3controlSeedAP(t, "ap", "vpc-1"), false,
+			"s3:PutAccessPointPolicy"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := s3controlAuthzCheck(t, tc.doc, tc.req, tc.seed)
+			if tc.allowed {
+				assert.NoError(t, err)
+				return
+			}
+			requireS3Denied(t, err, tc.action)
+		})
+	}
+}
+
+// TestS3ControlAuthz_UnreadableRecordFailsClosed asserts a state failure reading the record an
+// access point or bucket condition is decided against refuses the request with that failure,
+// rather than deciding it with the network origin or tags missing.
+func TestS3ControlAuthz_UnreadableRecordFailsClosed(t *testing.T) {
+	doc := s3AuthzPolicy([]string{"s3:*"}, emulator.PolicyStatement{
+		Effect: "Deny", Action: emulator.StringOrSlice{"s3:DeleteAccessPoint", "s3:TagResource"}, Resource: emulator.StringOrSlice{"*"},
+		Condition: map[string]map[string]emulator.StringOrSlice{"StringEquals": {"s3:AccessPointNetworkOrigin": {"VPC"}}},
+	})
+	cases := []struct {
+		name, namespace, prefix string
+		req                     *emulator.AWSRequest
+	}{
+		{"an access point", "s3control", "access_point:", s3controlAuthzReq(http.MethodDelete, "/v20180820/accesspoint/ap", "", nil)},
+		{"an access point's tags", "s3control", "access_point:", s3controlAuthzReq(http.MethodPost,
+			"/v20180820/tags/arn:aws:s3:us-east-1:123456789012:accesspoint/ap", s3controlTagBody("k", "v"), nil)},
+		{"a bucket's tags", "s3", "bucket:", s3controlAuthzReq(http.MethodPost, "/v20180820/tags/arn:aws:s3:::b",
+			s3controlTagBody("k", "v"), nil)},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			const user = "s3ctl"
+			state := &s3controlKeyFaultState{
+				StateManager: newAuthTestState(t, user, "arn:aws:iam::123456789012:policy/s3ctl-policy", doc),
+			}
+			state.arm(tc.namespace, tc.prefix, "get")
+			auth := emulator.NewAuthController(state, emulator.NewDefaultLogger(slog.LevelError, false))
+			err := auth.CheckAccess(newAuthTestReqCtx("arn:aws:iam::123456789012:user/"+user), tc.req)
+			require.Error(t, err)
+			assert.ErrorIs(t, err, errInjectedStore)
+			assert.Positive(t, state.hits)
+		})
+	}
+}

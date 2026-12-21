@@ -131,6 +131,12 @@ func ServiceToActionForTest(req *AWSRequest) string {
 	return iamActions(req, req.Service, req.Operation)[0]
 }
 
+// CFNCreateIsExistsForTest reports whether a recorded resource error is a duplicate-name
+// refusal, by cfnCreateIsExists.
+func CFNCreateIsExistsForTest(recorded string) bool {
+	return cfnCreateIsExists(recorded)
+}
+
 // ExtractAccessKeyFromAuthForTest wraps extractAccessKeyFromAuth for external tests.
 func ExtractAccessKeyFromAuthForTest(authHeader string) string {
 	return extractAccessKeyFromAuth(authHeader)

@@ -997,7 +997,8 @@ type authzResource struct {
 
 	// ReadErr is a failure to read the resource's tags. A request naming such a resource is
 	// refused with the error rather than decided against tags substrate could not read, so a
-	// tag-conditioned Deny cannot fail open. Only an EC2 security group rule sets it (#1490).
+	// tag-conditioned Deny cannot fail open. An EC2 security group rule (#1490) and an S3 Control
+	// resource ([s3controlAuthzResource]), whose record also holds its network origin, set it.
 	ReadErr error
 }
 
@@ -1070,6 +1071,9 @@ func (a *AuthController) buildResourceARNs(reqCtx *RequestContext, req *AWSReque
 		if multi := asgAuthzTagResources(a.state, reqCtx, req); len(multi) > 0 {
 			return multi
 		}
+	}
+	if req.Service == s3controlNamespace {
+		return []authzResource{s3controlAuthzResource(a.state, req, reqCtx.Region, reqCtx.AccountID)}
 	}
 	return []authzResource{{
 		ARN:  a.buildResourceARN(reqCtx, req),
@@ -1292,9 +1296,6 @@ func (a *AuthController) resourceTagsFor(reqCtx *RequestContext, req *AWSRequest
 	var tags map[string]string
 
 	switch req.Service {
-	case s3controlNamespace:
-		tags = s3controlAuthzResourceTags(a.state, req, region, acct)
-
 	case "s3":
 		bucket := bucketFromPath(req.Path)
 		if bucket == "" {

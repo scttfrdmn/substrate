@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"encoding/xml"
+	"fmt"
 )
 
 // S3 Control's authorization (#1717). Its operations authorize under the s3 service prefix, as
@@ -49,43 +50,113 @@ func s3controlAuthzResourceARN(req *AWSRequest, region, acct string) string {
 	return "*"
 }
 
-// s3controlAuthzResourceTags returns the tags of the resource an S3 Control request names, for
-// aws:ResourceTag conditions: an access point's, or a general purpose bucket's for a tagging
-// operation naming one. A resource that does not exist, or a request naming none, has no tags.
-func s3controlAuthzResourceTags(state StateManager, req *AWSRequest, region, acct string) map[string]string {
+// s3controlAccessPointConditionOps are the operations whose rows in the Service Authorization
+// Reference's Amazon S3 page list the access point condition keys s3:AccessPointNetworkOrigin,
+// s3:DataAccessPointAccount and s3:DataAccessPointArn. PutAccessPointPolicy's, ListAccessPoints'
+// and the tagging operations' rows list none of the three, so none is reported for them.
+var s3controlAccessPointConditionOps = map[string]bool{
+	"CreateAccessPoint": true, "GetAccessPoint": true, "DeleteAccessPoint": true,
+	"GetAccessPointPolicy": true, "GetAccessPointPolicyStatus": true, "DeleteAccessPointPolicy": true,
+}
+
+// s3controlAuthzResource returns the one resource an S3 Control request names, with what
+// authorization reads off it: its tags, for aws:ResourceTag conditions, and for an access point
+// operation the access point condition keys ([s3controlAccessPointConditions]).
+//
+// The tags are an access point's, or a general purpose bucket's for a tagging operation naming one.
+// A resource that does not exist, or a request naming none, has no tags. A record that cannot be
+// read sets ReadErr, so a Deny conditioned on a tag or on the network origin is not decided against
+// a record substrate could not read.
+func s3controlAuthzResource(state StateManager, req *AWSRequest, region, acct string) authzResource {
+	res := authzResource{ARN: s3controlAuthzResourceARN(req, region, acct)}
 	ctx := context.Background()
 	op, target := s3controlAuthzTarget(req)
 	switch op {
-	case "CreateAccessPoint", "ListAccessPoints", "GetPublicAccessBlock", "PutPublicAccessBlock",
-		"DeletePublicAccessBlock", "":
-		return nil
+	case "CreateAccessPoint":
+		res.Context = s3controlAccessPointConditions(region, acct, target, s3controlCreateNetworkOrigin(req))
+		return res
 	case "TagResource", "UntagResource", "ListTagsForResource":
 		t, awsErr := s3controlResolveTagARN(acct, target)
 		if awsErr != nil {
-			return nil
+			return res
 		}
 		if t.bucket != "" {
 			raw, err := state.Get(ctx, s3Namespace, "bucket:"+t.bucket)
-			if err != nil || raw == nil {
-				return nil
+			if err != nil {
+				res.ReadErr = fmt.Errorf("get bucket: %w", err)
+				return res
+			}
+			if raw == nil {
+				return res
 			}
 			var b S3Bucket
 			if err := json.Unmarshal(raw, &b); err != nil {
-				return nil
+				res.ReadErr = fmt.Errorf("unmarshal bucket: %w", err)
+				return res
 			}
-			return b.Tags
+			res.Tags = b.Tags
+			return res
 		}
 		region, target = t.region, t.name
+	case "GetAccessPoint", "DeleteAccessPoint", "PutAccessPointPolicy", "GetAccessPointPolicy",
+		"DeleteAccessPointPolicy", "GetAccessPointPolicyStatus":
+	default:
+		return res
 	}
 	raw, err := state.Get(ctx, s3controlNamespace, s3controlAccessPointKey(acct, region, target))
-	if err != nil || raw == nil {
-		return nil
+	if err != nil {
+		res.ReadErr = fmt.Errorf("get access point: %w", err)
+		return res
 	}
-	var ap S3AccessPoint
-	if err := json.Unmarshal(raw, &ap); err != nil {
-		return nil
+	origin := ""
+	if raw != nil {
+		var ap S3AccessPoint
+		if err := json.Unmarshal(raw, &ap); err != nil {
+			res.ReadErr = fmt.Errorf("unmarshal access point: %w", err)
+			return res
+		}
+		res.Tags = ap.Tags
+		origin = ap.networkOrigin()
 	}
-	return ap.Tags
+	if s3controlAccessPointConditionOps[op] {
+		res.Context = s3controlAccessPointConditions(region, acct, target, origin)
+	}
+	return res
+}
+
+// s3controlAccessPointConditions returns the access point condition keys for the access point
+// account owns in region under name. The S3 User Guide (Configuring IAM policies for using access
+// points, Condition keys) describes each: s3:DataAccessPointArn matches "an access point ARN",
+// s3:DataAccessPointAccount "the account ID of the owner of an access point", and
+// s3:AccessPointNetworkOrigin "the network origin, either Internet or VPC". origin is "" when the
+// access point does not exist, and the key is then absent, as a key the request cannot supply is.
+func s3controlAccessPointConditions(region, account, name, origin string) map[string]string {
+	out := map[string]string{
+		"s3:DataAccessPointArn":     s3controlAccessPointARN(region, account, name),
+		"s3:DataAccessPointAccount": account,
+	}
+	if origin != "" {
+		out["s3:AccessPointNetworkOrigin"] = origin
+	}
+	return out
+}
+
+// s3controlCreateNetworkOrigin returns the network origin a CreateAccessPoint body asks for: VPC
+// with a VpcConfiguration naming a VPC, Internet without one, as [S3AccessPoint.networkOrigin]
+// records it. A body the handler refuses as MalformedXML, including a VpcConfiguration with no
+// VpcId, has none, so a Deny written with StringNotEquals still applies to it.
+func s3controlCreateNetworkOrigin(req *AWSRequest) string {
+	var in s3controlCreateAccessPointRequest
+	if err := xml.Unmarshal(req.Body, &in); err != nil {
+		return ""
+	}
+	if in.VpcConfiguration == nil {
+		return "Internet"
+	}
+	if in.VpcConfiguration.VpcID == "" {
+		return ""
+	}
+	return "VPC"
 }
 
 // s3controlAuthzRequestTags returns the tags an S3 Control request names, for aws:RequestTag and

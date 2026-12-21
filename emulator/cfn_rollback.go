@@ -175,7 +175,13 @@ func cfnFailedResources(resources []DeployedResource) []string {
 // absent for. Neither is removed: the entries cost nothing while the code is unreachable,
 // and dropping the live one would surface a refusal on the update path, which is
 // #1077's subject rather than this map's.
+//
+// AccessPointAlreadyOwnedByYou is S3 Control's refusal of a CreateAccessPoint for a name the
+// account already holds (#1717). A rollback restores an access point through its updater, not a
+// create, so the entry guards a re-create the type does not issue today, as the Step Functions
+// entries do. A replacement under a custom Name still fails: its inputs changed.
 var cfnCreateExistsCodes = map[string]bool{
+	"AccessPointAlreadyOwnedByYou":                     true,
 	"ActivityAlreadyExists":                            true,
 	"BucketAlreadyExists":                              true,
 	"EntityAlreadyExists":                              true,
