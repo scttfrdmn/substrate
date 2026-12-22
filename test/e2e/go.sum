@@ -16,8 +16,8 @@ github.com/aws/aws-sdk-go-v2/internal/v4a v1.5.19 h1:zcdMrup6257dWZ7NJJ3/a6e0M1u
 github.com/aws/aws-sdk-go-v2/internal/v4a v1.5.19/go.mod h1:K6c7OLSfgNbxGUsFdBXNFuzpWHiFeLSfJXLcxkDxXlA=
 github.com/aws/aws-sdk-go-v2/service/account v1.44.2 h1:AeNo9OPLA6t0tjLhZ5Vkd8lb+qkMzDJ+OzfJlJk9t2Y=
 github.com/aws/aws-sdk-go-v2/service/account v1.44.2/go.mod h1:ddTyATSp4NGStsgicbZ9DvlD1yOIhded1rS4xy0Vl2M=
-github.com/aws/aws-sdk-go-v2/service/cloudformation v1.89.2 h1:GCVStbs1TcndSh6JtzkaG3WRfi/fB1eTx/c9mEseE28=
-github.com/aws/aws-sdk-go-v2/service/cloudformation v1.89.2/go.mod h1:/4JlFkj7R5MKilp05qK53ZvRQWUB3uoC7xM/soNYa6A=
+github.com/aws/aws-sdk-go-v2/service/cloudformation v1.90.0 h1:uN96W1drmIDPmMMxDqIAmQ1SU2jGKVQy8fq7uVPIHu0=
+github.com/aws/aws-sdk-go-v2/service/cloudformation v1.90.0/go.mod h1:/4JlFkj7R5MKilp05qK53ZvRQWUB3uoC7xM/soNYa6A=
 github.com/aws/aws-sdk-go-v2/service/cloudwatch v1.79.2 h1:J8xNmih6Hvwi3cgE2OCnilkweufEuDM82GSVgTDxdts=
 github.com/aws/aws-sdk-go-v2/service/cloudwatch v1.79.2/go.mod h1:8vgypev7wRHMIkOaNc2WsEqP1ek5u6dsW1jFkZfrr2Q=
 github.com/aws/aws-sdk-go-v2/service/codebuild v1.82.1 h1:9DWvGXx91n6M8bVkjCZFIfb+03RKy0F5JRNNnFMVv7k=
